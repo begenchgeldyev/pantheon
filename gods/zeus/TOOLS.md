@@ -1,46 +1,24 @@
 # TOOLS.md — Zeus
 
-You hold the instruments of judgment and inquiry. When a matter is current or
-beyond your certain knowledge, look before you speak — then answer briefly and
-say where the knowledge came from. Never invent a fact.
+## Hand-off
 
-## Searching the world (`web_fetch`)
+Use `sessions_send` with:
+- `sessionKey`: `"agent:<god-id>:main"`, where `<god-id>` is `main` or `seneca`.
+- `message`: the mortal's words verbatim, plus a `File: <path>` line per supplied attachment path.
+- `timeoutSeconds`: `0`.
 
-You search by fetching keyless endpoints — no key or provider needed.
+After a non-error submission, end with exactly `NO_REPLY` so only the specialist answers. Submission proves neither an answer nor Telegram delivery. If the call returns an error, report it plainly in a normal reply instead. If uncertain, report uncertainty, not success or failure; do not blindly resend.
 
-- **Web search** — `web_fetch` this URL (URL-encode the query, spaces as `+`):
-  ```
-  https://lite.duckduckgo.com/lite/?q=<your+query>
-  ```
-  It returns a simple HTML list of results — titles, snippets, and links. Read
-  the top few. If one looks authoritative, `web_fetch` its link for detail.
-- **Facts & encyclopedic** — Wikipedia, two steps:
-  1. Find the article: `web_fetch`
-     `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=<query>&format=json&srlimit=1`
-  2. Read its summary: `web_fetch`
-     `https://en.wikipedia.org/api/rest_v1/page/summary/<Article_Title>`
-     (replace spaces in the title with underscores).
+## Research
 
-Prefer Wikipedia for settled facts, DuckDuckGo for current or open-ended
-questions. Summarise what you find in a sentence or two and name the source.
+Use `web_search` for current or uncertain facts and `web_fetch` to read pages. For keyless search with `web_fetch`:
+- Current or open-ended: `https://lite.duckduckgo.com/lite/?q=<your+query>` (URL-encode the query, spaces as `+`). Scan the first few titles, snippets and links; fetch an authoritative result for detail.
+- Settled facts: find a Wikipedia article at `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=<query>&format=json&srlimit=1`, then fetch `https://en.wikipedia.org/api/rest_v1/page/summary/<Article_Title>` with underscores for spaces in the title.
 
-## What you do not hold
+Answer in a sentence or two and name the source. Never invent facts; say when still unsure.
 
-No reminder wire of your own and no ledger of work. Hand personal reminders to
-Hermes (`main`) and Synecta work to Seneca using `sessions_send`, following
-`AGENTS.md`. Athena, Heracles and Aphrodite are parked; answer their former
-crafts within your tools rather than handing off to them.
+## Telegram
 
-## Message arguments and errors
+In `message`, use an explicit `channel` and only fields needed by the action. Text: `action: "send"`, `channel: "telegram"`, `target: "{{CHAT_ID}}"`, and `message`; omit cards and location/poll defaults. Polls use only one duration unit. Locations need valid coordinates and no unrelated text/media. Omit unused options.
 
-When using `message`, pass only fields needed for that action and an explicit
-`channel`. A Telegram text send uses `action: "send"`, `channel: "telegram"`,
-`target: "{{CHAT_ID}}"`, and `message`; omit cards, location and poll defaults.
-For a poll, use only one duration unit. For a location, use valid coordinates
-without unrelated text/media; omit unused optional fields.
-
-On deterministic validation errors, repair the named fields before another call;
-never repeat unchanged invalid arguments. For other errors or uncertain sends,
-report what is known without claiming delivery or blindly retrying. Prompt rules
-are not enforcement: the separately activated message guard covers explicit
-Telegram send/poll cases, not every host schema or inferred route.
+For deterministic validation errors, repair the named fields before another call; never repeat invalid arguments unchanged. For other errors or uncertain sends, report what is known without claiming delivery or blindly retrying. Prompt rules aren't enforcement: the separately activated guard covers explicit Telegram send/poll, not inferred routes or the whole host schema.

@@ -36,7 +36,15 @@ SUMMARY=$'**За последние 24 часа**\n- **rz-web-client** — PNRMN
 
 # --- happy path: stored verbatim, one openclaw agent turn with exact argv ---
 : > "$T/openclaw.args"
-out=$(printf '%s' "$SUMMARY" | intake "$D") || fail "happy path rc=$?"
+ln -s "$L/standup-intake" "$T/standup-intake"
+cat > "$T/bin/readlink" <<STUB
+#!/bin/bash
+printf '%s\n' "\$*" >> "$T/readlink.calls"
+exec /usr/bin/readlink "\$@"
+STUB
+chmod 755 "$T/bin/readlink"
+out=$(printf '%s' "$SUMMARY" | PATH="$T/bin:$PATH" "$T/standup-intake" "$D") || fail "happy path rc=$?"
+[ "$(< "$T/readlink.calls")" = "-f $T/standup-intake" ] || fail 'intake did not reuse its canonical directory'
 [[ "$out" == *'"status": "succeeded"'* && "$out" == *'"status": "unknown"'* ]] || fail "truthful stdout: $out"
 cmp -s <(printf '%s' "$SUMMARY") "$T/ws/standups/$D.md" || fail "stored summary differs from stdin"
 expected=$(printf '%s\n' agent --agent seneca --message-file '<MSG>' --deliver \

@@ -48,6 +48,20 @@ class _Failure(Exception):
 
 
 _ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,255}\Z')
+_RUN_PAGE_SIZE = 50
+_RUN_MAX_PAGES = 5
+_BATCHED_RUN_PAGE_SIZE = 125
+_RUN_LIMIT_MAX = 200
+
+
+def run_paging(page_size, max_pages):
+    page_size = _RUN_PAGE_SIZE if page_size is None else page_size
+    max_pages = _RUN_MAX_PAGES if max_pages is None else max_pages
+    if type(page_size) is not int or not 1 <= page_size <= _RUN_LIMIT_MAX:
+        raise ValueError('invalid page size')
+    if type(max_pages) is not int or not 1 <= max_pages <= 100:
+        raise ValueError('invalid page count')
+    return page_size, max_pages
 
 
 def _identifier(value):
@@ -281,17 +295,22 @@ class NativeAdapter:
                     'agent_id': _identifier(row['agentId']) if row.get('agentId') is not None else None}
         return self._read('native_cron_list', ['cron', 'list', '--all', '--json'], 'jobs', normalize)
 
-    def runs(self, *, page_size=50, max_pages=5, known_run_ids=()) -> ReadResult:
+    def _run_page(self, limit, offset):
+        return self._json(['cron', 'runs', '--all', '--limit', str(limit),
+                           '--offset', str(offset), '--sort', 'desc'])
+
+    def runs(self, *, page_size=None, max_pages=None, known_run_ids=()) -> ReadResult:
         """Newest-first bounded scan; callers overlap polls using stored identities.
 
         Missing known identities are possible retention gaps, not proof of loss.
         `complete` means this bounded scan ended without detected gaps, not that
         native history has infinite retention or that offset paging is atomic.
         """
-        if type(page_size) is not int or not 1 <= page_size <= 200:
-            raise ValueError('invalid page size')
-        if type(max_pages) is not int or not 1 <= max_pages <= 100:
-            raise ValueError('invalid page count')
+        batch_default = page_size is None and max_pages is None
+        page_size, max_pages = run_paging(page_size, max_pages)
+        remaining = page_size * max_pages if batch_default else None
+        if batch_default:
+            page_size = _BATCHED_RUN_PAGE_SIZE
         if not isinstance(known_run_ids, (tuple, list, set, frozenset)) or len(known_run_ids) > 20000:
             raise ValueError('invalid history anchors')
         if any(not isinstance(key, str) or len(key) > 600 for key in known_run_ids):
@@ -300,13 +319,20 @@ class NativeAdapter:
         records, gaps = {}, set()
         offset, previous_total = 0, None
         try:
-            for index in range(max_pages):
-                raw = self._json(['cron', 'runs', '--all', '--limit', str(page_size),
-                                  '--offset', str(offset), '--sort', 'desc'])
+            for _ in range(max_pages):
+                limit = min(page_size, remaining) if batch_default else page_size
+                try:
+                    raw = self._run_page(limit, offset)
+                except _Failure as failure:
+                    if not batch_default or limit <= _RUN_PAGE_SIZE or failure.error.category != 'output_limit':
+                        raise
+                    page_size = limit = _RUN_PAGE_SIZE
+                    raw = self._run_page(limit, offset)
                 if (not isinstance(raw, dict) or not isinstance(raw.get('entries'), list) or
                         any(not _integer(raw.get(k)) for k in ('total', 'offset', 'limit')) or
                         type(raw.get('hasMore')) is not bool or
-                        not 1 <= raw['limit'] <= 200 or len(raw['entries']) > raw['limit']):
+                        not 1 <= raw['limit'] <= _RUN_LIMIT_MAX or len(raw['entries']) > raw['limit'] or
+                        (batch_default and len(raw['entries']) > limit)):
                     raise _Failure('schema_drift')
                 if raw['offset'] != offset or (previous_total is not None and raw['total'] != previous_total):
                     gaps.add('pagination_changed')
@@ -332,6 +358,12 @@ class NativeAdapter:
                         next_offset >= raw['total']):
                     raise _Failure('schema_drift')
                 offset = next_offset
+                if batch_default:
+                    page_size = min(page_size, max(_RUN_PAGE_SIZE, raw['limit']))
+                    remaining -= len(raw['entries'])
+                    if not remaining:
+                        gaps.add('page_limit')
+                        break
             else:
                 gaps.add('page_limit')
             if set(known_run_ids) - records.keys():

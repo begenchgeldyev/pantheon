@@ -56,7 +56,6 @@ if [ -s "$WORK/summary" ] && [ -z "$MODE" ]; then
   echo 'seneca-standup: recorded attempt; use --status or explicit --resume (no automatic resend)'
   exec "$STATE" --state-dir "$STATE_DIR" status "$DATE"
 fi
-stage started || fail tmp 'cannot persist start'
 if [ "$DOW" = 1 ]; then
   WINDOW=3d
   HEADING="За 3 дня"
@@ -65,8 +64,13 @@ else
   HEADING="За последние 24 часа"
 fi
 
+START_ARGS=()
+if [ -z "$MODE" ]; then
+  START_ARGS=(--window "$WINDOW")
+fi
+stage started "${START_ARGS[@]}" || fail tmp 'cannot persist start'
+
 if [ "$MODE" != --resume ] && [ "$MODE" != --resend ]; then
-stage started --window "$WINDOW" || fail tmp 'cannot persist collection window'
 rc=0
 "$COLLECT" "$WINDOW" > "$WORK/collected" 2> "$WORK/collect.err" || rc=$?
 [ "$rc" -eq 0 ] || fail collect "rc=$rc; $(cat "$WORK/collect.err")"

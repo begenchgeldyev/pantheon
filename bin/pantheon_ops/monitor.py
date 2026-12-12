@@ -1,7 +1,8 @@
 """Read-only status and explicitly initialized, non-model owner alert checker."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import datetime as dt
 import fcntl
 import hashlib
@@ -13,10 +14,10 @@ import stat
 from zoneinfo import ZoneInfo
 
 try:
-    from .native import NativeAdapter
+    from .native import NativeAdapter, run_paging
     from .state import StateError, atomic_write, load_standup, valid_date
 except ImportError:
-    from native import NativeAdapter
+    from native import NativeAdapter, run_paging
     from state import StateError, atomic_write, load_standup, valid_date
 
 TOMSK = ZoneInfo('Asia/Tomsk')
@@ -40,18 +41,15 @@ class Config:
     owner_file: Path = Path('/home/openclaw/bin/remind-impl/owner-chat')
     executable: str = 'openclaw'
     timeout: float = 10.0
-    page_size: int = 50
-    max_pages: int = 5
+    page_size: int | None = None
+    max_pages: int | None = None
     excluded_dates: tuple = ()
     pause_until: str | None = None
     since: str | None = None
     until: str | None = None
 
     def __post_init__(self):
-        if type(self.page_size) is not int or not 1 <= self.page_size <= 200:
-            raise ValueError('invalid page size')
-        if type(self.max_pages) is not int or not 1 <= self.max_pages <= 100:
-            raise ValueError('invalid page count')
+        run_paging(self.page_size, self.max_pages)
         if not isinstance(self.excluded_dates, tuple) or len(self.excluded_dates) > 3660:
             raise ValueError('invalid excluded dates')
         for day in self.excluded_dates:
@@ -295,8 +293,8 @@ def _ms_stamp(value):
         return None
 
 
-def _run_attempt(row):
-    return _hash(_alias(row) or row['identity'])
+def _run_attempt(identity, alias):
+    return _hash(alias or identity)
 
 
 def _dimension(row):
@@ -316,10 +314,13 @@ def _settled(row):
             (row['processing'] == 'succeeded' and row['delivery'] in ('sent', 'suppressed', 'not_requested')))
 
 
-def _run_evidence(row, monitor):
-    baseline_ms = int(_parse(monitor['baseline_at']).timestamp()*1000) if monitor else None
+def _baseline_ms(monitor):
+    return int(_parse(monitor['baseline_at']).timestamp()*1000) if monitor else None
+
+
+def _run_evidence(row, baseline_ms):
     started = row['started_at_ms']
-    return dict(row, reference='run-'+_run_attempt(row)[:12], dimension=_dimension(row),
+    return dict(row, reference='run-'+_run_attempt(row['identity'], _alias(row))[:12], dimension=_dimension(row),
                 run_observed_at=_ms_stamp(row['timestamp_ms']), settled=_settled(row),
                 history_context=('baseline_unknown' if baseline_ms is None else 'start_unknown' if started is None else
                                  'started_before_baseline' if started < baseline_ms else 'started_since_baseline'),
@@ -331,7 +332,7 @@ def _alert_evidence(alert):
                                            'outcome', 'count', 'retry_at', 'error_category')}
 
 
-def build_status(config: Config, adapter=None, *, now=None) -> dict:
+def build_status(config: Config, adapter=None, *, now=None, _jobs_before_runs=False) -> dict:
     """Supported reads only. Does not create directories, lock, or send messages."""
     now = _clock(now)
     adapter = adapter or NativeAdapter(config.executable, timeout=config.timeout)
@@ -345,15 +346,22 @@ def build_status(config: Config, adapter=None, *, now=None) -> dict:
     standup = _standup(config, day)
     # Resolve/validate the bounded range before any native commands are executed.
     coverage = _coverage(config, monitor, now, standup)
-    agents, jobs = adapter.agents(), adapter.jobs()
-    runs = adapter.runs(page_size=config.page_size, max_pages=config.max_pages,
-                        known_run_ids=tuple(monitor['anchors']) if monitor else ())
+    anchors = tuple(monitor['anchors']) if monitor else ()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        agents_read = pool.submit(adapter.agents)
+        jobs_read = pool.submit(adapter.jobs)
+        if _jobs_before_runs:
+            jobs_read.result()
+        runs_read = pool.submit(adapter.runs, page_size=config.page_size, max_pages=config.max_pages,
+                                known_run_ids=anchors)
+        agents, jobs, runs = agents_read.result(), jobs_read.result(), runs_read.result()
     counts = {}
     for alert in monitor['alerts'].values() if monitor else ():
         outcome = alert['outcome']
         counts[outcome] = counts.get(outcome, 0)+1
-    runs_data = asdict(runs)
-    runs_data['records'] = tuple(_run_evidence(row, monitor) for row in runs.records)
+    baseline_ms = _baseline_ms(monitor)
+    runs_data = asdict(replace(runs, records=()))
+    runs_data['records'] = tuple(_run_evidence(row, baseline_ms) for row in runs.records)
     return dict(version=1, observed_at=_stamp(now), date=day, timezone='Asia/Tomsk',
                 sources=dict(agents=asdict(agents), jobs=asdict(jobs), runs=runs_data),
                 standup=standup, coverage=coverage,
@@ -408,14 +416,16 @@ def _conditions(config, report, state, now):
     # Even incomplete pages can prove a specific new failure. Unavailable source
     # records are not trusted for alerting; local coverage is assessed separately.
     if runs['available']:
-        baseline_ms = int(_parse(state['baseline_at']).timestamp()*1000)
+        baseline_ms = _baseline_ms(state)
+        seen, pending = set(state['seen']), set(state['pending'])
         for row in runs['records']:
-            identity = row['identity']
-            known_pending = identity in state['pending'] or _alias(row) in state['pending']
+            identity, alias = row['identity'], _alias(row)
+            if identity in seen or alias in seen:
+                continue
+            known_pending = identity in pending or alias in pending
             new_start = row['started_at_ms'] is not None and row['started_at_ms'] >= baseline_ms
-            if (identity not in state['seen'] and _alias(row) not in state['seen'] and
-                    (known_pending or new_start) and _native_failed(row)):
-                conditions.append(('native_failure', _run_attempt(row)))
+            if (known_pending or new_start) and _native_failed(row):
+                conditions.append(('native_failure', _run_attempt(identity, alias)))
     return conditions
 
 
@@ -438,7 +448,7 @@ def check(config: Config, adapter=None, *, now=None, initialize=False) -> dict:
     adapter = adapter or NativeAdapter(config.executable, timeout=config.timeout)
     with _lock(config):
         state = _load(config)
-        report = build_status(config, adapter, now=now)
+        report = build_status(config, adapter, now=now, _jobs_before_runs=initialize)
         report['check'] = dict(initialized=False, dispatched=0, error=None)
         if initialize:
             if state is not None:
@@ -463,7 +473,8 @@ def check(config: Config, adapter=None, *, now=None, initialize=False) -> dict:
                                      last_check_at=state['last_check_at'])
             report['check']['initialized'] = True
             report['coverage'] = _coverage(config, state, now, report['standup'])
-            report['sources']['runs']['records'] = tuple(_run_evidence(row, state) for row in rows)
+            baseline_ms = int(now.timestamp()*1000)
+            report['sources']['runs']['records'] = tuple(_run_evidence(row, baseline_ms) for row in rows)
             return report
         if state is None:
             report['check']['error'] = 'not_initialized'
@@ -497,7 +508,7 @@ def check(config: Config, adapter=None, *, now=None, initialize=False) -> dict:
                 alert.update({key: previous.get(key) for key in ('reference', 'dimension', 'date', 'run_observed_at')})
             elif condition == 'native_failure':
                 row = next((r for r in report['sources']['runs']['records']
-                            if _run_attempt(r) == attempt and _native_failed(r)), None)
+                            if _run_attempt(r['identity'], _alias(r)) == attempt and _native_failed(r)), None)
                 alert.update(reference='run-'+attempt[:12], dimension=_dimension(row) if row else 'unknown',
                              date=report['date'], run_observed_at=row['run_observed_at'] if row else None)
             else:
@@ -585,8 +596,8 @@ def main(kind='status', argv=None):
     parser.add_argument('--owner-chat-file', type=Path, default=Path(os.environ.get('PANTHEON_OWNER_CHAT_FILE', str(Config.owner_file))))
     parser.add_argument('--native-executable', default=os.environ.get('PANTHEON_NATIVE_EXECUTABLE', 'openclaw'))
     parser.add_argument('--timeout', type=float, default=10.0)
-    parser.add_argument('--page-size', type=int, default=50)
-    parser.add_argument('--max-pages', type=int, default=5)
+    parser.add_argument('--page-size', type=int)
+    parser.add_argument('--max-pages', type=int)
     parser.add_argument('--exclude-date', action='append', default=[])
     parser.add_argument('--pause-until')
     parser.add_argument('--since')

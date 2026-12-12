@@ -43,11 +43,12 @@ pantheon_check_agent u_42 || fail "u_42 is a valid agent id"
 . "$V/remind-lib"
 out=$(pantheon_chat_for_agent u_42) || fail "chat u_42 rc"
 [ "$out" = "42" ] || fail "chat u_42 gave: $out"
-printf '777\n' > "$V/owner-chat"
+printf '777\n888\n' > "$V/owner-chat"
 out=$(pantheon_chat_for_agent zeus) || fail "chat zeus rc"
 [ "$out" = "777" ] || fail "chat zeus gave: $out"
+printf '888' > "$V/owner-chat"
 out=$(pantheon_chat_for_agent main) || fail "chat main rc"
-[ "$out" = "777" ] || fail "chat main gave: $out"
+[ "$out" = "888" ] || fail "chat main gave: $out"
 mv "$V/owner-chat" "$T/owner-chat.bak"
 ( pantheon_chat_for_agent zeus 2>/dev/null ) && fail "chat without owner-chat must fail" || [ $? -eq 5 ]
 printf 'abc\n' > "$T/owner-chat.bak"
@@ -62,7 +63,9 @@ expected=$(printf '%s\n' 'cron' 'add' '--name=u_42--n' '--agent=u_42' '--at=2030
 [ "$(cat "$T/openclaw.args")" = "$expected" ] || fail "remind argv: $(tr '\n' ' ' < "$T/openclaw.args")"
 
 : > "$T/openclaw.args"
-"$V/remind-cron" main "0 9 * * *" rent "📜 rent" >/dev/null 2>&1 || fail "remind-cron run failed"
+ln -s "$V/remind-cron" "$T/remind-cron"
+printf '999\n' > "$T/owner-chat"
+"$T/remind-cron" main "0 9 * * *" rent "📜 rent" >/dev/null 2>&1 || fail "remind-cron run failed"
 expected=$(printf '%s\n' 'cron' 'add' '--name=main--rent' '--agent=main' '--cron=0 9 * * *' '--command-argv=["/bin/cat"]' '--command-input=📜 rent' '--announce' '--channel=telegram' '--to=777')
 [ "$(cat "$T/openclaw.args")" = "$expected" ] || fail "remind-cron argv: $(tr '\n' ' ' < "$T/openclaw.args")"
 

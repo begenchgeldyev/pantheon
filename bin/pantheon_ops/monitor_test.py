@@ -7,11 +7,13 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
+from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 import subprocess
 import sys
 
+import monitor
 from native import NativeError, ReadResult, SendResult, normalize_run
 from monitor import Config, build_status, check, render_text
 from state import initial, save
@@ -93,6 +95,94 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(report['monitor']['initialized'])
         self.assertEqual(self.fake.sent, [])
         self.assertNotIn('123456789', json.dumps(report))
+
+    def test_status_overlaps_three_validated_reads_and_preserves_source_order(self):
+        started = Barrier(3, timeout=5)
+        def overlap(read):
+            def observed(**kwargs):
+                started.wait()
+                return read(**kwargs)
+            return observed
+        for name in ('agents', 'jobs', 'runs'):
+            setattr(self.fake, name, overlap(getattr(self.fake, name)))
+        self.fake.available = False
+        report = build_status(self.config, self.fake, now=clock())
+        self.assertEqual(list(report['sources']), ['agents', 'jobs', 'runs'])
+        self.assertEqual(report['sources']['runs']['error'], {'category': 'timeout', 'pre_dispatch': False})
+        self.assertFalse(self.fake.sent)
+
+    def test_invalid_resolved_coverage_starts_no_reads(self):
+        config = dataclasses.replace(self.config, until='2026-11-11')
+        with patch.object(self.fake, 'agents') as agents, patch.object(self.fake, 'jobs') as jobs, \
+                patch.object(self.fake, 'runs') as runs:
+            with self.assertRaises(ValueError):
+                build_status(config, self.fake, now=clock())
+        for read in (agents, jobs, runs):
+            read.assert_not_called()
+
+    def test_baseline_observes_jobs_before_runs(self):
+        jobs_and_agents = Barrier(2, timeout=5)
+        jobs_finished, runs_started = Event(), Event()
+        start = int(clock().timestamp()*1000)-1000
+
+        class BaselineFake(Fake):
+            def agents(self):
+                jobs_and_agents.wait()
+                if not runs_started.wait(5):
+                    raise AssertionError('runs did not overlap agents')
+                return super().agents()
+
+            def jobs(self):
+                jobs_and_agents.wait()
+                self.job_rows = ({'id': 'job', 'running_at_ms': start},)
+                result = super().jobs()
+                jobs_finished.set()
+                return result
+
+            def runs(self, **kwargs):
+                jobs_observed = jobs_finished.is_set()
+                runs_started.set()
+                if not jobs_observed:
+                    raise AssertionError('history read began before jobs were observed')
+                return super().runs(**kwargs)
+
+        fake = BaselineFake()
+        report = check(self.config, fake, now=clock(), initialize=True)
+        self.assertTrue(report['check']['initialized'])
+        self.assertEqual(self.monitor_state()['pending'], [f'cron:job:{start}'])
+        self.assertFalse(fake.sent)
+
+    def test_status_passes_explicit_paging_flags_to_adapter(self):
+        common = ['--json', '--state-dir', str(self.config.state_dir), '--workspace', str(self.config.workspace)]
+        for flags, page_size, max_pages in ((['--page-size', '50'], 50, None),
+                                           (['--max-pages', '5'], None, 5),
+                                           (['--page-size', '125', '--max-pages', '2'], 125, 2)):
+            with self.subTest(flags=flags):
+                with patch.object(monitor, 'NativeAdapter', return_value=self.fake), patch('builtins.print'), \
+                        patch.object(self.fake, 'runs', wraps=self.fake.runs) as runs:
+                    self.assertEqual(monitor.main(argv=[*common, *flags]), 0)
+                runs.assert_called_once_with(page_size=page_size, max_pages=max_pages, known_run_ids=())
+
+    def test_run_evidence_does_not_deepcopy_or_reparse_per_record(self):
+        class NoDeepcopy(str):
+            def __deepcopy__(self, memo):
+                raise AssertionError('run records must not be deep-copied')
+
+        self.init()
+        start = int(clock().timestamp()*1000)
+        self.fake.rows = (cron(NoDeepcopy('before'), start-1), cron('exact', start),
+                          cron('unknown-start', start, runAtMs=None))
+        with patch.object(monitor, '_parse', wraps=monitor._parse) as one_row_parses:
+            single = Fake()
+            single.rows = self.fake.rows[:1]
+            build_status(self.config, single, now=clock())
+        with patch.object(monitor, '_parse', wraps=monitor._parse) as parse:
+            rows = build_status(self.config, self.fake, now=clock())['sources']['runs']['records']
+        self.assertEqual(parse.call_count, one_row_parses.call_count)
+        self.assertEqual(tuple(row['history_context'] for row in rows),
+                         ('started_before_baseline', 'started_since_baseline', 'start_unknown'))
+        self.assertEqual(tuple(row['identity'] for row in rows), ('before', 'exact', 'unknown-start'))
+        self.assertNotIn('reference', self.fake.rows[0])
 
     def test_no_implicit_baseline_and_unavailable_init_does_not_reset(self):
         self.assertEqual(self.tick('2026-11-12T08:00:00+07:00')['check']['error'], 'not_initialized')
@@ -429,8 +519,8 @@ class MonitorTests(unittest.TestCase):
         scenario.write_text(json.dumps({
             'agents list --json': {'json': [{'id': 'main', 'isDefault': True}]},
             'cron list --all --json': {'json': {'jobs': []}},
-            'cron runs --all --limit 50 --offset 0 --sort desc': {'json': {
-                'entries': [], 'total': 0, 'offset': 0, 'limit': 50, 'hasMore': False, 'nextOffset': None}}}))
+            'cron runs --all --limit 125 --offset 0 --sort desc': {'json': {
+                'entries': [], 'total': 0, 'offset': 0, 'limit': 125, 'hasMore': False, 'nextOffset': None}}}))
         env = dict(os.environ, PANTHEON_FAKE_SCENARIO=str(scenario), PANTHEON_FAKE_LOG=str(log),
                    PYTHONDONTWRITEBYTECODE='1', TMPDIR='/tmp/opencode')
         common = ['--state-dir', str(self.config.state_dir), '--workspace', str(self.config.workspace),
@@ -465,7 +555,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(log.read_bytes(), before)
         scenario_data = json.loads(scenario.read_text())
         started = int(dt.datetime.fromisoformat(initialized['monitor']['baseline_at']).timestamp()*1000)+1
-        scenario_data['cron runs --all --limit 50 --offset 0 --sort desc']['json'].update(
+        scenario_data['cron runs --all --limit 125 --offset 0 --sort desc']['json'].update(
             entries=[dict(jobId='job', runId='new', ts=started+1, runAtMs=started,
                           status='error', deliveryStatus='not-requested')], total=1)
         reference = 'run-'+hashlib.sha256(f'cron:job:{started}'.encode()).hexdigest()[:12]

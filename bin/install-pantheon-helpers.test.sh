@@ -79,7 +79,7 @@ import json, sys
 args = sys.argv[1:]
 if args == ['agents','list','--json']: value = [{'id':'main','isDefault':True}]
 elif args == ['cron','list','--all','--json']: value = {'jobs':[]}
-elif args == ['cron','runs','--all','--limit','50','--offset','0','--sort','desc']: value = {'entries':[], 'total':0, 'offset':0, 'limit':50, 'hasMore':False, 'nextOffset':None}
+elif args == ['cron','runs','--all','--limit','125','--offset','0','--sort','desc']: value = {'entries':[], 'total':0, 'offset':0, 'limit':125, 'hasMore':False, 'nextOffset':None}
 else: raise SystemExit(99)
 print(json.dumps(value))
 '''); fake.chmod(0o755)

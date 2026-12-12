@@ -13,8 +13,8 @@ from native import NativeAdapter, NativeError, normalize_run, parse_send_result
 FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures/monitor/fake_native.py'
 
 
-def page(entries, offset=0, total=None, more=False):
-    return dict(entries=entries, offset=offset, limit=2,
+def page(entries, offset=0, total=None, more=False, *, limit=2):
+    return dict(entries=entries, offset=offset, limit=limit,
                 total=len(entries) if total is None else total,
                 hasMore=more, nextOffset=offset + len(entries) if more else None)
 
@@ -22,6 +22,15 @@ def page(entries, offset=0, total=None, more=False):
 def run(rid='r1', **extra):
     return dict(jobId='job1', runId=rid, ts=1200, runAtMs=1000,
                 status='ok', deliveryStatus='not-delivered', **extra)
+
+
+def history_page(total, offset, limit):
+    end = min(offset+limit, total)
+    return {'json': page([run(f'r{i}') for i in range(offset, end)], offset, total, end < total, limit=limit)}
+
+
+def history_command(limit, offset):
+    return f'cron runs --all --limit {limit} --offset {offset} --sort desc'
 
 
 class NativeTests(unittest.TestCase):
@@ -97,6 +106,69 @@ class NativeTests(unittest.TestCase):
             result = self.adapter({'*': {'json': body}}).runs()
             self.assertFalse(result.available)
             self.assertEqual(result.error.category, 'schema_drift')
+
+    def test_default_batches_up_to_250_rows_without_losing_coverage(self):
+        for total, offsets in ((125, (0,)), (249, (0, 125)), (250, (0, 125)), (251, (0, 125))):
+            with self.subTest(total=total):
+                self.log.unlink(missing_ok=True)
+                commands = [history_command(125, offset) for offset in offsets]
+                scenario = {command: history_page(total, offset, 125) for command, offset in zip(commands, offsets)}
+                count = min(total, 250)
+                result = self.adapter(scenario).runs(known_run_ids=(f'r{count-1}',))
+                self.assertTrue(result.available)
+                self.assertEqual(result.complete, total <= 250)
+                self.assertEqual(result.gaps, () if result.complete else ('page_limit',))
+                self.assertEqual(tuple(row['identity'] for row in result.records), tuple(f'r{i}' for i in range(count)))
+                self.assertEqual(self.argv(), [command.split() for command in commands])
+
+    def test_default_scan_recovers_coverage_when_native_caps_page_size(self):
+        commands = [history_command(125, 0), *(history_command(50, offset) for offset in range(50, 250, 50))]
+        scenario = {command: history_page(250, offset, 50) for command, offset in zip(commands, range(0, 250, 50))}
+        result = self.adapter(scenario).runs(known_run_ids=('r249',))
+        self.assertTrue(result.complete)
+        self.assertEqual(len(result.records), 250)
+        self.assertEqual(self.argv(), [command.split() for command in commands])
+
+    def test_default_scan_retries_oversized_read_at_same_offset_with_legacy_limit(self):
+        scenario = {
+            history_command(125, 0): history_page(251, 0, 125),
+            history_command(125, 125): {'stdout': 'x' * 21000},
+            history_command(50, 125): history_page(251, 125, 50),
+            history_command(50, 175): history_page(251, 175, 50),
+            history_command(25, 225): history_page(251, 225, 25),
+        }
+        result = self.adapter(scenario, max_output_bytes=20000).runs(known_run_ids=('r249',))
+        self.assertTrue(result.available)
+        self.assertEqual(result.gaps, ('page_limit',))
+        self.assertEqual(tuple(row['identity'] for row in result.records), tuple(f'r{i}' for i in range(250)))
+        self.assertEqual(self.argv(), [command.split() for command in scenario])
+
+    def test_default_scan_reports_output_limit_when_smaller_read_also_overflows(self):
+        scenario = {
+            history_command(125, 0): history_page(251, 0, 125),
+            history_command(125, 125): {'stdout': 'SECRET' * 4000},
+            history_command(50, 125): {'stdout': 'SECRET' * 4000},
+        }
+        result = self.adapter(scenario, max_output_bytes=20000).runs()
+        self.assertFalse(result.available)
+        self.assertFalse(result.complete)
+        self.assertEqual(result.error, NativeError('output_limit'))
+        self.assertEqual(result.gaps, ('source_unavailable',))
+        self.assertEqual(len(result.records), 125)
+        self.assertNotIn('SECRET', repr(result))
+        self.assertEqual(self.argv(), [command.split() for command in scenario])
+
+    def test_single_paging_override_keeps_other_legacy_bound(self):
+        for overrides, limit, pages in (({'page_size': 3}, 3, 5), ({'max_pages': 2}, 50, 2)):
+            with self.subTest(overrides=overrides):
+                self.log.unlink(missing_ok=True)
+                count = limit * pages
+                scenario = {history_command(limit, offset): history_page(count+1, offset, limit)
+                            for offset in range(0, count, limit)}
+                result = self.adapter(scenario).runs(**overrides)
+                self.assertEqual(result.gaps, ('page_limit',))
+                self.assertEqual(len(result.records), count)
+                self.assertEqual(self.argv(), [command.split() for command in scenario])
 
     def test_independent_processing_delivery_and_identity(self):
         raw = run(summary='SECRET', error='SECRET', deliveryError='SECRET')
