@@ -1,0 +1,83 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.." >/dev/null
+
+mkdir -p /tmp/opencode
+scratch=$(mktemp -d /tmp/opencode/pantheon-check-fixtures.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+export PYTHONDONTWRITEBYTECODE=1
+set -m
+
+interrupt() {
+  local pid
+  for pid in $(jobs -pr); do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  wait
+  exit "$1"
+}
+trap 'interrupt 130' INT
+trap 'interrupt 143' TERM
+
+run() {
+  local suite=$1 code
+  shift
+  printf '\n==> %s\n' "$suite"
+  if mkdir -- "$scratch/$suite" && TMPDIR="$scratch/$suite" "$@"; then
+    printf 'PASS: %s\n' "$suite"
+  else
+    code=$?
+    printf 'FAIL: %s (exit %d)\n' "$suite" "$code" >&2
+    return "$code"
+  fi
+}
+
+syntax_checks() {
+  local file failed=0
+  for file in bin/install-pantheon-helpers bin/install-pantheon-helpers.test.sh bin/standup-intake laptop/seneca-standup; do
+    bash -n "$file" || { printf 'FAIL: bash -n %s\n' "$file" >&2; failed=1; }
+  done
+  return "$failed"
+}
+
+deployment_checks() {
+  local failed=0
+  run deployment python3 -m unittest discover -s tests -p '*_test.py' || failed=1
+  run passive-install bash bin/install-pantheon-helpers.test.sh || failed=1
+  run reminders bash bin/remind.test.sh || failed=1
+  run message-guard bun test plugins/pantheon-message-guard || failed=1
+  run shell-syntax syntax_checks || failed=1
+  run git-diff git diff --check || failed=1
+  return "$failed"
+}
+
+intake_and_reliability_checks() {
+  local failed=0
+  run standup-intake bash bin/standup-intake.test.sh || failed=1
+  run reliability python3 -m unittest discover -s bin/pantheon_ops -p '*_test.py' || failed=1
+  return "$failed"
+}
+
+launch() {
+  local lane=$1
+  shift
+  printf 'Running %s\n' "$lane"
+  (set +m; "$@") >"$scratch/$lane.log" 2>&1 &
+}
+
+collect() {
+  wait "$2" || failed=1
+  cat -- "$scratch/$1.log" || failed=1
+}
+
+failed=0
+launch laptop run seneca-standup bash laptop/seneca-standup.test.sh
+laptop_pid=$!
+launch intake-and-reliability intake_and_reliability_checks
+intake_pid=$!
+launch deployment-checks deployment_checks
+deployment_pid=$!
+collect laptop "$laptop_pid"
+collect intake-and-reliability "$intake_pid"
+collect deployment-checks "$deployment_pid"
+exit "$failed"

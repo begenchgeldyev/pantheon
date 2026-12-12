@@ -21,15 +21,4 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y jq bsdextrautils restic
       - name: Local fixtures only (no native runtime or activation)
-        run: |
-          mkdir -p /tmp/opencode
-          export TMPDIR=/tmp/opencode PYTHONDONTWRITEBYTECODE=1
-          python3 -m unittest discover -s tests -p '*_test.py'
-          python3 -m unittest discover -s bin/pantheon_ops -p '*_test.py'
-          bun test plugins/pantheon-message-guard
-          bash bin/remind.test.sh
-          bash bin/standup-intake.test.sh
-          bash laptop/seneca-standup.test.sh
-          bash bin/install-pantheon-helpers.test.sh
-          for f in bin/install-pantheon-helpers bin/install-pantheon-helpers.test.sh bin/standup-intake laptop/seneca-standup; do bash -n "$f"; done
-          git diff --check
+        run: bin/check-fixtures

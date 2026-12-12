@@ -62,6 +62,11 @@ agent bound to their own chat (see [Adding a user](#adding-a-user)).
 | `deploy/` | Pinned runtime, passive service templates, and private backup/restore tooling. |
 | `.github/workflows/checks.yml` | Runs isolated fixtures without deployment credentials. |
 
+Run `bin/check-fixtures` from a checkout for the same parallel checks as CI.
+They use local fixtures, not a running OpenClaw instance. Install Python 3, Bun,
+`jq`, `column` and `restic` for full coverage. Without `restic`, the encrypted
+backup test is skipped.
+
 The vocabulary used below is defined in [GLOSSARY.md](GLOSSARY.md); decisions that would surprise a reader are recorded in [docs/adr/](docs/adr/).
 
 ## Setup
@@ -383,9 +388,17 @@ alerts; use it only under approved activation. Both accept `--json` and:
 
 Path environment defaults are `PANTHEON_STATE_DIR`, `PANTHEON_WORKSPACE`,
 `PANTHEON_OWNER_CHAT_FILE`, `PANTHEON_NATIVE_EXECUTABLE`; flags override them.
-Native executable is one pathname, not a shell command. Defaults: 10s timeout,
-50 rows/page, 5 pages; gaps/unavailable sources stay visible rather than claiming
-complete history. Status before baseline shows `initialized=false`. Exit 0 means
+The native executable is one pathname, not a shell command. Independent reads
+run concurrently with a 10-second timeout per command. During initialization,
+the checker reads jobs before run history to capture work already in progress.
+
+By default, the scan requests up to 125 rows at a time, stopping at 250 rows or
+five pages. If a response exceeds the output limit, it retries that offset with
+50 rows and keeps the smaller size. Setting either paging flag disables batching:
+`--page-size` alone allows five pages, and `--max-pages` alone uses 50 rows per
+page. Gaps and unavailable sources remain visible.
+
+Status before baseline shows `initialized=false`. Exit 0 means
 the observation/check completed without detected source/gap/alert-health problems,
 not end-to-end delivery; exit 2 includes invalid/unavailable state/config/sources,
 gaps, uninitialized checker or unresolved alert outcomes.

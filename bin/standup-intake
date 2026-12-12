@@ -10,10 +10,11 @@
 # are separately observed, never inferred from a successful process exit.
 set -euo pipefail
 
-. "$(dirname "$(readlink -f "$0")")/remind-impl/remind-lib"
+HERE="$(dirname "$(readlink -f "$0")")"
+. "$HERE/remind-impl/remind-lib"
 
 WORKSPACE="${PANTHEON_WORKSPACE:-/home/openclaw/.openclaw/workspace-seneca}"
-STATE="$(dirname "$(readlink -f "$0")")/pantheon-state"
+STATE="$HERE/pantheon-state"
 OPENCLAW_USER="${PANTHEON_OPENCLAW_USER:-openclaw}"
 OPENCLAW_HOME="${PANTHEON_OPENCLAW_HOME:-/home/openclaw}"
 RUNUSER="${PANTHEON_RUNUSER:-$(command -v runuser || true)}"

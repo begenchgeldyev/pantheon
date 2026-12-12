@@ -11,6 +11,8 @@ mkdir -p "$T/bin"
 # --- stubs log what they were given; their exit codes come from files ---
 cat > "$T/bin/collect" <<STUB
 #!/bin/bash
+jq -e --arg window "\$1" '.laptop.started and .laptop.collection_window == \$window' \
+  "\$SENECA_STATE_DIR/standups/\$SENECA_DATE/state.json" >/dev/null || exit 99
 printf '%s\n' "\$@" > "$T/collect.args"
 [ -f "$T/collect.stderr" ] && cat "$T/collect.stderr" >&2
 echo "COLLECTED-DATA"
@@ -36,6 +38,13 @@ cat > "$T/bin/notify" <<STUB
 #!/bin/bash
 printf '%s\n' "\$@" > "$T/notify.args"
 STUB
+cat > "$T/bin/state" <<STUB
+#!/bin/bash
+if [ "\$3" = local-stage ] && [ "\$5" = started ]; then
+  printf '%s\n' "\${*:5}" >> "$T/started.calls"
+fi
+exec "$HERE/../bin/pantheon-state" "\$@"
+STUB
 chmod 755 "$T"/bin/*
 printf 'SKILL-RULES-MARKER\n' > "$T/SKILL.md"
 
@@ -43,11 +52,11 @@ export SENECA_COLLECT="$T/bin/collect" SENECA_SKILL="$T/SKILL.md" SENECA_OPENCOD
   SENECA_MODEL=proxy/gpt-6.1-sol SENECA_OPENCODE_TIMEOUT=30 \
   SENECA_SSH="$T/bin/ssh" SENECA_NOTIFY="$T/bin/notify" SENECA_HOST=server-test \
   SENECA_INTAKE=/srv/intake SENECA_SSH_RETRIES=3 SENECA_SSH_BACKOFF=0
-export SENECA_STATE_DIR="$T/state" SENECA_STATE_HELPER="$HERE/../bin/pantheon-state"
+export SENECA_STATE_DIR="$T/state" SENECA_STATE_HELPER="$T/bin/state"
 
 reset() {
   rm -rf "$T/state"
-  rm -f "$T"/*.args "$T"/*.rc "$T/collect.stderr" "$T/ssh.calls" "$T/ssh.rcs" "$T/ssh.stdin" "$T/opencode.stdin"
+  rm -f "$T"/*.args "$T"/*.rc "$T/collect.stderr" "$T/ssh.calls" "$T/ssh.rcs" "$T/ssh.stdin" "$T/opencode.stdin" "$T/started.calls"
   printf '**За последние 24 часа**\n- **rz-web-client** — работа\n' > "$T/summary.txt"
 }
 run() { # $1 the date the job runs for
@@ -58,6 +67,7 @@ run() { # $1 the date the job runs for
 reset
 run 2026-10-08
 [ "$RC" -eq 0 ] || fail "thursday rc=$RC: $(cat "$T/err")"
+[ "$(< "$T/started.calls")" = 'started --window 1d' ] || fail 'thursday must record one start with its window'
 [ "$(cat "$T/collect.args")" = "1d" ] || fail "thursday window: $(cat "$T/collect.args")"
 [ "$(cat "$T/opencode.args")" = "$(printf '%s\n' run --model proxy/gpt-6.1-sol --standalone)" ] \
   || fail "opencode argv: $(tr '\n' '|' < "$T/opencode.args")"
@@ -74,6 +84,7 @@ cmp -s "$T/summary.txt" "$T/ssh.stdin" || fail "ssh stdin is not the summary"
 reset
 run 2026-10-12
 [ "$RC" -eq 0 ] || fail "monday rc=$RC: $(cat "$T/err")"
+[ "$(< "$T/started.calls")" = 'started --window 3d' ] || fail 'monday must record one start with its window'
 [ "$(cat "$T/collect.args")" = "3d" ] || fail "monday window: $(cat "$T/collect.args")"
 grep -q '«За 3 дня»' "$T/opencode.stdin" || fail "the prompt lacks the 3d heading"
 grep -q 'server-test /srv/intake 2026-10-12$' "$T/ssh.calls" || fail "monday ssh argv: $(cat "$T/ssh.calls")"
@@ -160,6 +171,11 @@ SENECA_DATE=2026-10-08 "$JOB" --resume > "$T/out" 2> "$T/err" || fail 'resume fa
 SENECA_DATE=2026-10-08 "$JOB" --status > "$T/status" || fail 'status failed'
 [ "$(wc -l < "$T/ssh.calls")" -eq 2 ] || fail 'status submitted'
 ! grep -q 'COLLECTED-DATA\|работа' "$T/status" || fail 'status leaked content'
+SENECA_DATE=2026-10-08 "$JOB" --resend > "$T/out" 2> "$T/err" || fail 'resend failed'
+[ ! -e "$T/collect.args" ] && [ ! -e "$T/opencode.args" ] || fail 'resend regenerated'
+[ "$(wc -l < "$T/ssh.calls")" -eq 3 ] || fail 'resend did not submit once'
+grep -q '2026-10-08 --resend$' "$T/ssh.calls" || fail 'explicit resend flag missing'
+[ "$(< "$T/started.calls")" = $'started --window 1d\nstarted\nstarted' ] || fail 'resume or resend changed start arguments'
 
 for rc in 2 6; do
   reset; echo "$rc" > "$T/ssh.rcs"; run 2026-10-08
