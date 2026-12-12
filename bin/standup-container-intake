@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  printf 'usage: standup-container-intake YYYY-MM-DD [--resume|--replace] [--resend] < summary\n' >&2
+  exit 2
+}
+
+[[ $# -ge 1 ]] || usage
+day=$1
+[[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $day != 0000-* ]] || usage
+[[ $(LC_ALL=C TZ=UTC date -d "$day" +%F 2>/dev/null) == "$day" ]] || usage
+
+mode=
+resend=
+for flag in "${@:2}"; do
+  case "$flag" in
+    --resume|--replace)
+      [[ -z $mode ]] || usage
+      mode=$flag
+      ;;
+    --resend)
+      [[ -z $resend ]] || usage
+      resend=$flag
+      ;;
+    *) usage ;;
+  esac
+done
+
+export DOCKER_CONTEXT=default DOCKER_HOST=unix:///var/run/docker.sock
+exec docker exec -i --user 1000:1000 pantheon-gateway /home/openclaw/bin/standup-intake "$@"

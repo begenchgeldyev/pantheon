@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() {
+    printf 'deploy-remote: %s\n' "$1" >&2
+    exit 1
+}
+
+phase=${1:-}
+image=${2:-}
+production_hash=${3:-}
+integrations_hash=${4:-}
+old=${5:-}
+[[ $image =~ ^sha256:[0-9a-f]{64}$ && $production_hash =~ ^[0-9a-f]{64}$ && $integrations_hash =~ ^[0-9a-f]{64}$ ]] || fail 'invalid image or Compose checksum'
+case "$phase" in
+    preflight) [[ $# == 4 ]] ;;
+    load|update) [[ $# == 5 && $old =~ ^[0-9a-f]{64}$ ]] ;;
+    *) false ;;
+esac || fail 'invalid deployment phase or container ID'
+
+dir=/opt/pantheon/deploy/container
+env_file=/etc/pantheon/production.env
+production=$dir/compose.production.json
+integrations=$dir/compose.integrations.json
+[[ -f $env_file && ! -L $env_file && $(stat -c '%a' -- "$env_file") == 600 ]] || fail 'expected a private mode-0600 production.env'
+exec 9< "$env_file"
+flock -n 9 || fail 'another gateway update is in progress'
+printf '%s  %s\n' "$production_hash" "$production" "$integrations_hash" "$integrations" |
+    sha256sum --check --status || fail 'installed production Compose files do not match the caller'
+
+project=pantheon-production
+docker_host=(env -i "PATH=$PATH" "HOME=$HOME" "PANTHEON_GATEWAY_IMAGE_ID=${image#sha256:}"
+    docker --host unix:///var/run/docker.sock)
+compose=("${docker_host[@]}" compose --project-name "$project" --project-directory "$dir"
+    --env-file "$env_file" -f "$production" -f "$integrations" --profile production)
+
+desired_mounts() {
+    "${compose[@]}" config --format json 2>/dev/null | jq -ceS --arg image "$image" --arg project "$project" '
+        select(.name == $project) | .services.gateway
+        | select(.container_name == "pantheon-gateway" and .image == $image and
+                 .user == "1000:1000" and .command == ["production"] and .pull_policy == "never" and
+                 .environment.OPENCLAW_CONFIG_PATH == "/run/pantheon/openclaw.json")
+        | .volumes
+        | select(length == 6 and all(.[]; .type == "bind" and .bind.create_host_path != true and
+                                        (.source | startswith("/"))))
+        | map({target, source, type, rw: ((.read_only // false) | not)}) | sort_by(.target)
+        | select(map([.target, .rw]) == [
+            ["/home/openclaw/.local/state/pantheon", true], ["/home/openclaw/.openclaw", true],
+            ["/home/openclaw/bin/agents", false], ["/home/openclaw/bin/remind-impl/owner-chat", false],
+            ["/opt/pantheon/private", false], ["/run/pantheon/openclaw.json", false]])'
+}
+
+running_gateway() {
+    local id
+    id=$("${docker_host[@]}" ps -aq --no-trunc --filter "label=com.docker.compose.project=$project" \
+        --filter label=com.docker.compose.service=gateway) || return 1
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || return 1
+    "${docker_host[@]}" container inspect "$id" |
+        jq -er --arg id "$id" --arg project "$project" --arg dir "$dir" \
+            --arg files "$production,$integrations" --arg image "${1:-}" --argjson mounts "$mounts" '
+            select(length == 1) | .[0]
+            | select(.Id == $id and .Name == "/pantheon-gateway" and .State.Running and (.State.Restarting | not))
+            | select($image == "" or .Image == $image)
+            | select(.Config.User == "1000:1000" and .Config.Cmd == ["production"] and
+                     (.Config.Env | map(select(startswith("OPENCLAW_CONFIG_PATH="))) ==
+                      ["OPENCLAW_CONFIG_PATH=/run/pantheon/openclaw.json"]))
+            | select(.Config.Labels | .["com.docker.compose.project"] == $project and
+                .["com.docker.compose.service"] == "gateway" and .["com.docker.compose.oneoff"] == "False" and
+                .["com.docker.compose.project.working_dir"] == $dir and .["com.docker.compose.project.config_files"] == $files)
+            | select((.Mounts | map({target: .Destination, source: .Source, type: .Type, rw: .RW}) | sort_by(.target)) == $mounts)
+            | .Id'
+}
+
+verify_image() {
+    local loaded
+    loaded=$("${docker_host[@]}" image inspect --format '{{.Id}}' "$image") && [[ $loaded == "$image" ]]
+}
+
+mounts=$(desired_mounts) || fail 'invalid production Compose model or mounts'
+running=$(running_gateway) || fail 'expected exactly one running production gateway with matching Compose labels and mounts'
+case "$phase" in
+    preflight) printf '%s\n' "$running"; exit 0 ;;
+esac
+[[ $running == "$old" ]] || fail 'the running gateway changed after approval'
+
+if [[ $phase == load ]]; then
+    "${docker_host[@]}" image load >/dev/null || fail 'Docker could not load the image'
+    verify_image || fail 'destination image ID does not match the approved ID'
+    exit 0
+fi
+
+verify_image || fail 'destination image ID does not match the approved ID'
+[[ $(running_gateway) == "$old" ]] || fail 'the running gateway changed before the update'
+"${compose[@]}" up -d --no-deps --no-build --pull never gateway || fail 'Compose could not update the gateway'
+updated=$(running_gateway "$image") || fail 'updated gateway does not match the image, labels or mounts'
+for ((attempt=1; attempt<=10; attempt++)); do
+    if timeout --kill-after=1s 3s "${docker_host[@]}" exec "$updated" python3 -I -c \
+        'import socket; socket.create_connection(("127.0.0.1", 18789), timeout=2).close()' >/dev/null 2>&1; then
+        [[ $(running_gateway "$image") == "$updated" ]] || fail 'gateway changed during readiness check'
+        exit 0
+    fi
+    if (( attempt < 10 )); then sleep 1; fi
+done
+fail 'updated gateway did not become ready on loopback'

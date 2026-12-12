@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+umask 077
+
+require_absolute_path() {
+    case "$2" in
+        /|*//*|*/../*|*/..|*/./*|*/.) ;;
+        /*) return ;;
+    esac
+    printf '%s must be an absolute path without dot components\n' "$1" >&2
+    exit 2
+}
+
+mode=${1:-}
+if [ "$#" -ne 1 ] || { [ "$mode" != rehearsal ] && [ "$mode" != production ]; }; then
+    printf 'Select rehearsal or production explicitly.\n' >&2
+    exit 2
+fi
+require_absolute_path PANTHEON_HOME "${PANTHEON_HOME:-}"
+
+case "$mode" in
+    rehearsal)
+        if [ -n "${PANTHEON_INTEGRATIONS:-}" ]; then
+            printf 'Private integrations are not supported in rehearsal.\n' >&2
+            exit 2
+        fi
+        export OPENCLAW_SKIP_CHANNELS=1 OPENCLAW_SKIP_CRON=1 OPENCLAW_SKIP_GMAIL_WATCHER=1
+        set -- --bind loopback --port 18789
+        ;;
+    production)
+        require_absolute_path PANTHEON_CONFIG "${PANTHEON_CONFIG:-}"
+        case "$PANTHEON_CONFIG" in
+            "${PANTHEON_HOME%/}"|"${PANTHEON_HOME%/}"/*)
+                printf 'Store the private config outside PANTHEON_HOME.\n' >&2
+                exit 2
+                ;;
+        esac
+        if [ -n "${PANTHEON_INTEGRATIONS:-}" ]; then
+            require_absolute_path PANTHEON_INTEGRATIONS "$PANTHEON_INTEGRATIONS"
+        fi
+        set --
+        ;;
+esac
+
+if [ ! -f "${OPENCLAW_CONFIG_PATH:-}" ] || [ ! -r "$OPENCLAW_CONFIG_PATH" ]; then
+    printf 'Gateway config must be a readable regular file.\n' >&2
+    exit 2
+fi
+if [ "$mode" = rehearsal ]; then
+    if ! OPENCLAW_GATEWAY_TOKEN=$(python3 -I -c 'import secrets; print(secrets.token_hex(32))') || [ -z "$OPENCLAW_GATEWAY_TOKEN" ]; then
+        printf 'Could not generate the rehearsal gateway token.\n' >&2
+        exit 2
+    fi
+    export OPENCLAW_GATEWAY_TOKEN
+fi
+exec openclaw gateway "$@"

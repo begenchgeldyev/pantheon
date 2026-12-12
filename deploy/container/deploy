@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() {
+    printf 'deploy: %s\n' "$1" >&2
+    exit 1
+}
+
+host=${PANTHEON_DEPLOY_HOST:-}
+[[ $# == 0 && $host =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || fail 'set PANTHEON_DEPLOY_HOST to an explicit SSH alias'
+[[ -t 0 && -t 2 ]] || fail 'interactive approval requires a terminal'
+
+dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+record=$dir/../../.pantheon-dev/image-id
+[[ -f $record && ! -L $record ]] || fail 'no local gateway image record; run make dev first'
+image=''
+if IFS= read -r -d '' image < "$record"; then
+    fail 'invalid gateway image record; rerun make dev'
+fi
+image=${image%$'\n'}
+[[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'invalid gateway image record; rerun make dev'
+docker_local=(env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock)
+local_id=$("${docker_local[@]}" image inspect --format '{{.Id}}' "$image") || fail 'recorded gateway image is unavailable locally; rerun make dev'
+[[ $local_id == "$image" ]] || fail 'local Docker image ID does not match the record; rerun make dev'
+production=$(sha256sum < "$dir/compose.production.json")
+integrations=$(sha256sum < "$dir/compose.integrations.json")
+
+printf 'Update the running Pantheon production gateway on %s to %s?\nType the exact SSH alias to approve: ' "$host" "$image" >&2
+IFS= read -r approval && [[ $approval == "$host" ]] || fail 'not approved; no remote contact made'
+
+remote=(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes
+    -o ConnectTimeout=10 -- "$host" /opt/pantheon/deploy/container/deploy-remote)
+old=$("${remote[@]}" preflight "$image" "${production%% *}" "${integrations%% *}" </dev/null) || fail 'remote preflight failed; gateway update was not attempted'
+[[ $old =~ ^[0-9a-f]{64}$ ]] || fail 'remote preflight did not identify one running gateway'
+
+if ! "${docker_local[@]}" image save "$image" | "${remote[@]}" load "$image" "${production%% *}" "${integrations%% *}" "$old"; then
+    fail 'image transfer or verification failed; gateway update was not attempted'
+fi
+"${remote[@]}" update "$image" "${production%% *}" "${integrations%% *}" "$old" </dev/null ||
+    fail 'gateway update was not verified; inspect the destination manually (no automatic rollback)'
+printf 'Gateway on %s is running %s and accepting loopback connections.\n' "$host" "$image"

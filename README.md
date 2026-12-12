@@ -7,6 +7,29 @@ repository holds what OpenClaw does not ship: the gods' persona templates
 the reminder helpers and the morning-standup intake (`bin/`), and the laptop half
 of the standup (`laptop/`).
 
+## Local development
+
+```bash
+make dev    # Build and start an isolated gateway for this checkout
+make test   # Run the fixture suites and syntax checks, without a running gateway
+make stop   # Stop the local gateway
+```
+
+Run `make dev` again after changing the image or server helpers. The build needs
+network access; the running gateway has none. It uses disposable state under
+`.pantheon-dev/`, not your conversations, credentials or scheduled jobs. Telegram,
+plugins and scheduled work are disabled. Keep real data out of this directory.
+
+Use GNU Make and Bash on Linux. The dev container writes as UID/GID `1000:1000`;
+use a matching account with access to the local Docker socket. Install Docker
+with Buildx and Compose, `curl` and `jq`. For tests, install Python 3.11+, Bun,
+`jq`, `column` and `restic`.
+
+`make deploy` is a [manual image update](docs/container-migration.md#manual-image-updates)
+for an existing container installation. It does not migrate a native VPS.
+See [container migration](docs/container-migration.md) before the first cutover.
+Git pushes never deploy.
+
 ## History
 
 Until October 2026 this repository was also a Bun service (grammY bot) in front
@@ -334,6 +357,8 @@ Use the [OpenClaw recovery runbook](docs/openclaw-recovery.md) to stage a pinned
 runtime, verify private backups, and rehearse restoration without starting
 production channels or jobs. GitHub Actions only runs tests. The retired bot
 must never resume polling; its last revision is preserved at `pantheon-legacy`.
+For a native VPS move, see [Container migration](docs/container-migration.md) to
+rehearse the gateway container while keeping CLIProxyAPI independent.
 
 `install-pantheon-helpers server /home/openclaw/bin
 /home/openclaw/.config/systemd/user` copies only these production files:
