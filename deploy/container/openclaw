@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+runtime=/opt/pantheon/runtime/node/bin
+export PATH="$runtime:$PATH"
+exec "$runtime/openclaw" "$@"

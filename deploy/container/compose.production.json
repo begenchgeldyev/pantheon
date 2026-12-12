@@ -1,0 +1,44 @@
+{
+  "name": "pantheon-production",
+  "services": {
+    "gateway": {
+      "profiles": ["production"],
+      "container_name": "pantheon-gateway",
+      "image": "sha256:${PANTHEON_GATEWAY_IMAGE_ID:?set to the full local image ID without the sha256 prefix}",
+      "pull_policy": "never",
+      "platform": "linux/amd64",
+      "user": "1000:1000",
+      "init": true,
+      "restart": "no",
+      "cap_drop": ["ALL"],
+      "security_opt": ["no-new-privileges:true"],
+      "command": ["production"],
+      "environment": {
+        "PANTHEON_HOME": "${PANTHEON_HOME:?set to an absolute path to the prepared production home}",
+        "PANTHEON_CONFIG": "${PANTHEON_CONFIG:?set to the absolute path of the private production config}",
+        "OPENCLAW_CONFIG_PATH": "/run/pantheon/openclaw.json"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${PANTHEON_HOME}/.openclaw",
+          "target": "/home/openclaw/.openclaw",
+          "bind": { "create_host_path": false }
+        },
+        {
+          "type": "bind",
+          "source": "${PANTHEON_HOME}/.local/state/pantheon",
+          "target": "/home/openclaw/.local/state/pantheon",
+          "bind": { "create_host_path": false }
+        },
+        {
+          "type": "bind",
+          "source": "${PANTHEON_CONFIG}",
+          "target": "/run/pantheon/openclaw.json",
+          "read_only": true,
+          "bind": { "create_host_path": false }
+        }
+      ]
+    }
+  }
+}

@@ -38,7 +38,7 @@ def publish(source: Path, destination: Path) -> None:
         raise OSError(error, os.strerror(error), destination)
 
 
-def stage(artifacts: Path, destination: Path) -> None:
+def stage(artifacts: Path, destination: Path, *, gateway_only: bool = False) -> None:
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("these artifacts require Linux x86-64")
     if not artifacts.is_absolute() or not destination.is_absolute():
@@ -49,6 +49,8 @@ def stage(artifacts: Path, destination: Path) -> None:
         raise ValueError("stage as an unprivileged user; npm runs upstream install scripts")
 
     pins = json.loads(PINS_FILE.read_text())
+    if gateway_only:
+        pins = {name: pins[name] for name in ("node", "openclaw")}
     with tempfile.TemporaryDirectory(prefix=".pantheon-build-", dir=destination.parent) as temp:
         root = Path(temp)
         for item in pins.values():
@@ -57,15 +59,16 @@ def stage(artifacts: Path, destination: Path) -> None:
             verify_artifact(copy, item["sha256"])
 
         extract_archive(root / pins["node"]["file"], root)
-        extract_archive(root / pins["proxy"]["file"], root / "proxy")
         bundle = root / "bundle"
         bundle.mkdir(mode=0o755)
         node = bundle / "node"
         (root / f"node-v{pins['node']['version']}-linux-x64").rename(node)
-        proxy = bundle / "proxy"
-        proxy.mkdir()
-        shutil.copy2(root / "proxy" / "cli-proxy-api", proxy)
-        shutil.copy2(root / "proxy" / "LICENSE", proxy)
+        if not gateway_only:
+            extract_archive(root / pins["proxy"]["file"], root / "proxy")
+            proxy = bundle / "proxy"
+            proxy.mkdir()
+            shutil.copy2(root / "proxy" / "cli-proxy-api", proxy)
+            shutil.copy2(root / "proxy" / "LICENSE", proxy)
 
         npm_env = {
             "PATH": f"{node / 'bin'}:{os.defpath}",
@@ -83,17 +86,21 @@ def stage(artifacts: Path, destination: Path) -> None:
         package = node / "lib/node_modules/openclaw/package.json"
         if json.loads(package.read_text())["version"] != pins["openclaw"]["version"]:
             raise ValueError("installed OpenClaw version does not match the pin")
-        shutil.copyfile(PINS_FILE, bundle / "releases.json")
+        if gateway_only:
+            (bundle / "releases.json").write_text(json.dumps(pins, indent=2) + "\n")
+        else:
+            shutil.copyfile(PINS_FILE, bundle / "releases.json")
         publish(bundle, destination)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gateway-only", action="store_true", help="stage Node and OpenClaw without CLIProxyAPI")
     parser.add_argument("artifacts", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
     try:
-        stage(args.artifacts, args.destination)
+        stage(args.artifacts, args.destination, gateway_only=args.gateway_only)
     except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"runtime: {error}\n")
 

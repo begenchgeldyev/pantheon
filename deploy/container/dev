@@ -1,0 +1,110 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+fail() {
+    printf 'dev: %s\n' "$*" >&2
+    exit 1
+}
+
+case "$#:${1:-}" in
+    0:) action=start ;;
+    1:stop) action=stop ;;
+    *) printf 'usage: bash deploy/container/dev [stop]\n' >&2; exit 2 ;;
+esac
+
+root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+project_hash=$(printf '%s' "$root" | sha256sum)
+project="pantheon-dev-${project_hash:0:24}"
+dev="$root/.pantheon-dev"
+home="$dev/home"
+
+ensure_directory() {
+    [[ ! -L "$1" && ( ! -e "$1" || -d "$1" ) ]] || fail "not a real directory: $1"
+    [[ -d "$1" ]] || mkdir -- "$1"
+    [[ -O "$1" ]] || fail "not a directory owned by the current user: $1"
+    local permissions
+    permissions=$(stat -c '%a' -- "$1")
+    (( (8#$permissions & 8#022) == 0 )) || fail "not a directory protected against other users' writes: $1"
+}
+
+ensure_directory "$dev"
+scratch=$(mktemp -d -- "$dev/run.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -- "$scratch/docker"
+docker_cli=(docker --host unix:///var/run/docker.sock --config "$scratch/docker")
+compose_cli=("${docker_cli[@]}" compose --env-file /dev/null --project-directory "$root"
+    --project-name "$project" -f "$root/deploy/container/compose.json" --profile rehearsal)
+
+if [[ "$action" == stop ]]; then
+    printf -v unused_image '%064d' 0
+    env -i PATH="$PATH" PANTHEON_HOME="$home" PANTHEON_GATEWAY_IMAGE_ID="$unused_image" \
+        "${compose_cli[@]}" stop gateway
+    exit
+fi
+
+cache="$dev/artifacts"
+for path in "$cache" "$home" "$home/.openclaw" "$home/.local" "$home/.local/state" "$home/.local/state/pantheon"; do
+    ensure_directory "$path"
+done
+chmod 0700 -- "$cache"
+[[ ! -e "$home/.openclaw/.env" && ! -L "$home/.openclaw/.env" ]] || fail 'remove the dev state .env before starting'
+inputs="$scratch/artifacts"
+mkdir -- "$inputs"
+
+verify_checksum() {
+    local actual
+    actual=$(sha256sum < "$1") || return
+    [[ "${actual%% *}" == "$2" ]]
+}
+
+for package in node openclaw; do
+    pin=$(jq -er --arg package "$package" '.[$package] | [.file, .url, .sha256] | @tsv' "$root/deploy/releases.json")
+    IFS=$'\t' read -r name url checksum <<< "$pin"
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$url" == https://* && "$checksum" =~ ^[a-f0-9]{64}$ ]] || fail "invalid release pin: $package"
+    archive="$cache/$name"
+    [[ ! -L "$archive" && ( ! -e "$archive" || -f "$archive" ) ]] || fail "not a regular archive: $archive"
+    if [[ ! -f "$archive" ]] || ! verify_checksum "$archive" "$checksum"; then
+        download="$scratch/$name"
+        env -i PATH="$PATH" curl -q --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 \
+            --output "$download" -- "$url"
+        verify_checksum "$download" "$checksum" || fail "checksum mismatch: $name"
+        chmod 0644 -- "$download"
+        mv -T -- "$download" "$archive"
+    fi
+    install -m 0644 -- "$archive" "$inputs/$name"
+done
+
+env -i PATH="$PATH" "${docker_cli[@]}" buildx build --builder default --platform linux/amd64 --load \
+    --iidfile "$scratch/image-id" --build-context "artifacts=$inputs" \
+    -f "$root/deploy/container/Dockerfile" -t pantheon-gateway:local "$root"
+build_id=$(<"$scratch/image-id")
+[[ "$build_id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'build did not return a full image ID'
+image_id=$(env -i PATH="$PATH" "${docker_cli[@]}" image inspect --format '{{.Id}}' "$build_id")
+[[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'build did not return a full image ID'
+printf 'Gateway image: %s\n' "$image_id"
+
+compose=(env -i PATH="$PATH" PANTHEON_HOME="$home" PANTHEON_GATEWAY_IMAGE_ID="${image_id#sha256:}" "${compose_cli[@]}")
+"${compose[@]}" up --detach --no-build --pull never gateway
+timeout --kill-after=2s 45s "${compose[@]}" exec -T gateway /usr/bin/python3 -I -c '
+import socket
+import time
+
+deadline = time.monotonic() + 40
+while time.monotonic() < deadline:
+    try:
+        with socket.create_connection(("127.0.0.1", 18789), timeout=1):
+            break
+    except OSError:
+        time.sleep(0.5)
+else:
+    raise SystemExit(1)
+' || {
+    status=$?
+    printf 'dev: gateway did not become ready on container loopback port 18789\n' >&2
+    exit "$status"
+}
+printf '%s\n' "$image_id" > "$scratch/ready-image-id"
+mv -fT -- "$scratch/ready-image-id" "$dev/image-id"
+printf 'Gateway ready on container loopback port 18789 (%s).\n' "$project"

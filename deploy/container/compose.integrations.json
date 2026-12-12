@@ -1,0 +1,32 @@
+{
+  "services": {
+    "gateway": {
+      "environment": {
+        "PANTHEON_INTEGRATIONS": "${PANTHEON_INTEGRATIONS:?set to the absolute path of the reviewed private integrations tree}"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${PANTHEON_INTEGRATIONS}",
+          "target": "/opt/pantheon/private",
+          "read_only": true,
+          "bind": { "create_host_path": false }
+        },
+        {
+          "type": "bind",
+          "source": "${PANTHEON_INTEGRATIONS}/wrappers",
+          "target": "/home/openclaw/bin/agents",
+          "read_only": true,
+          "bind": { "create_host_path": false }
+        },
+        {
+          "type": "bind",
+          "source": "${PANTHEON_INTEGRATIONS}/owner-chat",
+          "target": "/home/openclaw/bin/remind-impl/owner-chat",
+          "read_only": true,
+          "bind": { "create_host_path": false }
+        }
+      ]
+    }
+  }
+}
