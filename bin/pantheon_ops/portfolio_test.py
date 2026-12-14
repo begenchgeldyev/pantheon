@@ -1,8 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
-from portfolio import Ledger, catalog, deliver, public_check
+from unittest.mock import Mock, patch
+from portfolio import Ledger, catalog, deliver, native_sender, public_check
 
 
 def stream(*items):
@@ -24,6 +24,11 @@ class PortfolioTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "monitor.json"
         self.monitor = Ledger(self.path)
+
+    def test_sender_uses_the_service_executable(self):
+        path = "/opt/pantheon/runtime/node/bin/openclaw"
+        with patch.dict("os.environ", {"PANTHEON_NATIVE_EXECUTABLE": path}):
+            self.assertEqual(native_sender().executable, (path,))
 
     def test_feed_and_crash(self):
         batch = stream(("visitor", "empty"), ("visitor", "upstream"), ("probe", "ok"))

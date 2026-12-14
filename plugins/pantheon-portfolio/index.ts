@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { OpenClawPluginApi, OpenClawPluginDefinition } from "openclaw/plugin-sdk/plugin-entry";
@@ -63,6 +65,19 @@ const blocked: { handled: true; text?: string } = { handled: true };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object";
 const route = "agent:zeus:main";
 
+function stripQuoted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripQuoted);
+  if (!object(value)) return value;
+  if (Object.keys(value).some((k) => k.startsWith("forward_")) || value.is_automatic_forward) return {};
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(
+        ([key]) => !["external_reply", "reply_to_message", "quote", "reply_to_story", "pinned_message"].includes(key),
+      )
+      .map(([key, v]) => [key, stripQuoted(v)]),
+  );
+}
+
 export class OwnerReports {
   private pending = new Map<string, Pending>();
   private recent = new Map<number, number>();
@@ -85,20 +100,31 @@ export class OwnerReports {
     } catch {}
   }
   ingress<T>(input: T, ctx: Channel): T {
-    if (ctx.channelId !== "telegram" || ctx.accountId !== this.account || !object(input)) return input;
+    if (ctx.channelId !== "telegram" || !object(input)) return input;
+    if (object(input.callback_query)) {
+      const { message: origin, ...callback_query } = input.callback_query;
+      const ref =
+        object(origin) && object(origin.chat)
+          ? { message_id: origin.message_id, chat: origin.chat, date: origin.date }
+          : undefined;
+      return { update_id: input.update_id, callback_query: stripQuoted({ ...callback_query, message: ref }) } as T;
+    }
     const raw = input.message;
-    if (!object(raw) || !object(raw.chat) || !object(raw.from)) return input;
+    if (!object(raw) || !object(raw.chat) || !object(raw.from)) return stripQuoted(input) as T;
     const owner = this.identity();
-    const mine = owner && String(raw.chat.id) === owner && raw.chat.type === "private" && String(raw.from.id) === owner;
+    const mine =
+      ctx.accountId === this.account &&
+      owner &&
+      String(raw.chat.id) === owner &&
+      raw.chat.type === "private" &&
+      String(raw.from.id) === owner;
     const now = Date.now();
     for (const [k, v] of this.pending) if (v.expires <= now) this.pending.delete(k);
     for (const [k, v] of this.recent) if (v <= now) this.recent.delete(k);
-    const message = { ...raw };
-    for (const k of ["reply_to_message", "external_reply", "quote", "reply_to_story", "pinned_message"])
-      delete message[k];
+    const message = stripQuoted(raw);
     const sanitized = (text: string) =>
       ({
-        ...input,
+        update_id: input.update_id,
         message: { message_id: raw.message_id, chat: raw.chat, from: raw.from, date: raw.date, text },
       }) as T;
     if (
@@ -108,7 +134,8 @@ export class OwnerReports {
       raw.sender_chat
     )
       return sanitized(placeholder + "denied");
-    if (typeof raw.text !== "string" || !accepts(raw.text, mine ? this.prior : undefined)) return { ...input, message };
+    if (typeof raw.text !== "string" || !accepts(raw.text, mine ? this.prior : undefined))
+      return { update_id: input.update_id, message } as T;
     if (!mine || !owner || raw.from.is_bot) return sanitized(placeholder + "denied");
     const update = input.update_id;
     if (
@@ -172,6 +199,56 @@ export class OwnerReports {
   }
 }
 
+type Relay = (body: string, secret: string) => Promise<number>;
+async function relay(body: string, secret: string) {
+  const response = await fetch("http://127.0.0.1:18789/telegram-webhook", {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret },
+    body,
+    signal: AbortSignal.timeout(10000),
+  });
+  await response.body?.cancel();
+  return response.status;
+}
+
+// Runs ahead of Telegram's durable ingress on the pinned OpenClaw release.
+export function webhook(reports: OwnerReports, accountId: string, secret: () => string, forward: Relay = relay) {
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const finish = (status: number) => {
+      res.statusCode = status;
+      res.end();
+    };
+    try {
+      if (req.method !== "POST") return finish(405);
+      const key = secret();
+      const raw = req.headers["x-telegram-bot-api-secret-token"];
+      if (
+        !/^[A-Za-z0-9_-]{32,256}$/.test(key) ||
+        typeof raw !== "string" ||
+        Buffer.byteLength(raw) !== key.length ||
+        !timingSafeEqual(Buffer.from(raw), Buffer.from(key))
+      )
+        return finish(403);
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 1048576) return finish(413);
+        chunks.push(Buffer.from(chunk));
+      }
+      const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (!object(input) || !Number.isSafeInteger(input.update_id)) return finish(400);
+      const safe = reports.ingress(input, { accountId, channelId: "telegram" });
+      if (object(safe.message) && safe.message.text === placeholder + "denied") return finish(200);
+      const status = await forward(JSON.stringify(safe), key);
+      finish(status === 200 || status === 204 ? 200 : 502);
+    } catch {
+      finish(503);
+    }
+  };
+}
+
 export default {
   id: "pantheon-portfolio",
   name: "Pantheon portfolio",
@@ -179,9 +256,22 @@ export default {
     const config = api.pluginConfig;
     if (config?.verifiedIsolation !== true || typeof config.account !== "string" || !config.account) return;
     const reports = new OwnerReports(() => privateValue("bin/remind-impl/owner-chat"), read, config.account);
-    api.on("before_channel_ingress", (event, ctx) => ({ event: reports.ingress(event.event, ctx) }), {
-      priority: 10000,
-    });
+    const accounts = [config.account, ...(Array.isArray(config.additionalAccounts) ? config.additionalAccounts : [])];
+    if (!accounts.every((id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id))) return;
+    const ids = [...new Set(accounts)];
+    function secret(id: string) {
+      const keys = ids.map((account) => privateValue(".config/pantheon/portfolio-webhook-" + account));
+      if (new Set(keys).size !== keys.length) throw Error("Duplicate Telegram account secret");
+      return keys[ids.indexOf(id)];
+    }
+    for (const id of ids) {
+      api.registerHttpRoute({
+        path: "/portfolio/telegram/" + id,
+        auth: "plugin",
+        match: "exact",
+        handler: webhook(reports, id, () => secret(id)),
+      });
+    }
     api.on("before_dispatch", (event, ctx) => reports.dispatch(event, ctx), { priority: 10000 });
   },
 } satisfies OpenClawPluginDefinition;

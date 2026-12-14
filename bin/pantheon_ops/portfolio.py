@@ -366,6 +366,10 @@ def probe(ledger):
         ledger.observe("terminal", False, "probe-endpoint", started)
 
 
+def native_sender():
+    return NativeAdapter(os.environ.get("PANTHEON_NATIVE_EXECUTABLE", "openclaw"))
+
+
 def run():
     protected_dir(ROOT)
     with (ROOT / "lock").open("a") as lock:
@@ -374,7 +378,7 @@ def run():
         owner = private(OWNER)
         if not re.fullmatch("[1-9][0-9]{0,18}", owner):
             raise ValueError("invalid owner")
-        native = NativeAdapter("/home/openclaw/.openclaw/tools/node/bin/openclaw")
+        native = native_sender()
 
         def send(message):
             if private(OWNER) != owner:

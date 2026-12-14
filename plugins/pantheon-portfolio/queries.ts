@@ -30,6 +30,7 @@ type Entry = {
   destination?: string;
   ms?: number;
   day?: string;
+  partial?: boolean;
   totals?: { questions?: number; visitors?: number };
 };
 type Stats = {
@@ -49,14 +50,23 @@ type Stats = {
   pages?: { path: string; visitors: number; meanMs?: number; github: number }[];
 };
 export type Result = {
-  utc?: { segment: number; start: number; end: number; views: number; pdf: number }[];
+  utc?: {
+    segment: number;
+    start: number;
+    end: number;
+    day: string;
+    bucketViews: number | null;
+    bucketPdf: number | null;
+    partial: boolean;
+    included: boolean;
+  }[];
   unattributedPdf?: number | null;
   coverage?: { since?: number; partial?: boolean; enabled?: boolean; expired?: boolean; truncated?: boolean };
   expired?: boolean;
   visitors?: number | null;
   observed?: Stats | null;
-  views?: number;
-  pdf?: number;
+  views?: number | null;
+  pdf?: number | null;
   ranking?: { path: string; name: string; views: number }[];
   rows?: Entry[];
   more?: boolean;
@@ -76,6 +86,7 @@ const section = /следующ|ещё|еще|дальше/;
 export type Context = {
   subject?: string;
   part?: number;
+  project?: string;
   expires: number;
   from: string;
   to: string;
@@ -128,7 +139,7 @@ function overview(text: string, r: Result) {
     );
   for (const s of r.utc ?? [])
     rows.push(
-      `Отдельный участок UTC #${s.segment} ${new Date(s.start).toISOString()} — ${new Date(s.end).toISOString()} · ${s.views} просмотров, PDF ${s.pdf}`,
+      `Отдельный участок UTC ${s.day} #${s.segment} ${new Date(s.start).toISOString()} — ${new Date(s.end).toISOString()} · ${num(s.bucketViews)} просмотров, PDF ${num(s.bucketPdf)}${s.partial ? " · неполные данные" : ""}${s.included ? "" : " · часть за запрошенный период выделить нельзя"}`,
     );
   if (r.coverage?.expired) rows.push("Часть детализации уже удалена.");
   if (!a) rows.push("Подробные данные недоступны.");
@@ -195,11 +206,16 @@ export async function answer(question: string, read: Read, prior?: Context) {
   const page = continuation ? prior.page : section.test(text) && topic === prior?.topic ? (prior?.page ?? 1) + 1 : 1;
   const next: Context = { from, to, topic, subject, page, expires: Date.now() + 900000 };
   const lines = [`${from} — ${to} · Томск`];
-  if (/(?:перешли|отправь|передай|опубликуй|выполни|запусти|делегируй)/.test(text))
+  if (/^(?:пожалуйста,? )?перешли |отправь|передай|опубликуй|выполни|запусти|делегируй/.test(text))
     return { next, text: "Приватные отчёты доступны только для чтения в этом чате." };
   if (topic === "turns") {
-    const profile =
+    let profile =
       ref ?? (prior?.topic === "turns" || /у него|этого посетител|что он /.test(text) ? prior?.profile : undefined);
+    if (!ref && /последн\S*\s+посетител/.test(text)) {
+      const list = await read({ report: "profiles", from, to, page: 1 });
+      profile = list.rows?.[0]?.profile;
+      if (!profile) return { next, text: lines.join("\n") + "\nНет доступных профилей за этот период." };
+    }
     next.profile = profile;
     const r = await read({ report: "turns", from, to, profile, page });
     for (const row of r.rows ?? []) {
@@ -255,10 +271,29 @@ export async function answer(question: string, read: Read, prior?: Context) {
   } else if (topic === "daily") {
     const r = await read({ report: "daily", from, to, page });
     for (const d of r.rows ?? [])
-      lines.push(`${d.day} · посетители ${num(d.totals?.visitors)} · вопросы ${num(d.totals?.questions)}`);
+      lines.push(
+        `${d.day} · посетители ${num(d.totals?.visitors)} · вопросы ${num(d.totals?.questions)}${d.partial ? " · неполные данные" : ""}`,
+      );
     if (!r.rows?.length) lines.push("Нет закрытых дней.");
   } else {
     const main = await read({ report: "summary", from, to });
+    const projects = main.ranking?.filter((p) => /^\/projects\/\d+$/.test(p.path)) ?? [];
+    if (/github|гитхаб/.test(text) && /из них|по нему|этого проекта/.test(text)) {
+      next.project = prior?.project;
+      const project = projects.find((p) => p.path === next.project);
+      const stats = main.observed?.pages?.find((p) => p.path === next.project);
+      if (!next.project) lines.push("Сначала укажи проект.");
+      else if (!stats?.visitors || main.coverage?.expired || main.coverage?.truncated)
+        lines.push("Недостаточно данных для расчёта.");
+      else
+        lines.push(
+          `${project?.name ?? next.project} · На GitHub перешли ${stats.github} из ${stats.visitors} посетителей (${Math.round((stats.github * 1000) / stats.visitors) / 10}%).${main.coverage?.partial || main.coverage?.enabled === false ? " Данные за период неполные." : ""}`,
+        );
+      return { next, text: lines.join("\n") };
+    }
+    if (subject === "проект")
+      next.project =
+        projects.find((p) => text.includes(p.path) || text.includes(p.name.toLowerCase()))?.path ?? projects[0]?.path;
     const focus = text + " " + (subject ?? "");
     lines.push(overview(focus, main));
     if (/сравн|относительно/.test(text)) {

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { OwnerReports } from "./index";
+import { createServer } from "node:http";
+import { OwnerReports, webhook } from "./index";
 const owner = "12345";
 function update(text: string, id = 19) {
   return {
@@ -140,4 +141,121 @@ test("read only recorded turns across profiles and neutralize outbound directive
   expect(result?.text).toContain("Ответ");
   expect(result?.text).not.toContain("MEDIA:");
   expect(result?.text).not.toContain("[[");
+});
+
+test("the pinned SDK can register a guarded webhook before private dispatch", async () => {
+  const plugin = (await import("./index")).default;
+  const routes: string[] = [],
+    hooks: string[] = [];
+  const api = {
+    pluginConfig: { account: "default", verifiedIsolation: false },
+    registerHttpRoute: ({ path }: { path: string }) => routes.push(path),
+    on: (name: string) => hooks.push(name),
+  };
+  plugin.register(api as never);
+  expect(routes).toEqual([]);
+  expect(hooks).toEqual([]);
+  api.pluginConfig.verifiedIsolation = true;
+  plugin.register(api as never);
+  expect(routes).toEqual(["/portfolio/telegram/default"]);
+  expect(hooks).toEqual(["before_dispatch"]);
+});
+test("edited quotes, callbacks and forwarded messages on every Telegram account lose private content", () => {
+  const adapter = new OwnerReports(
+    () => owner,
+    async () => {
+      throw Error("no reads");
+    },
+    "default",
+  );
+  const { message } = update("ordinary");
+  const secret = { text: "PRIVATE-MARKER" };
+  for (const accountId of ["default", "other"]) {
+    for (const payload of [
+      { edited_message: { ...message, quote: secret } },
+      { callback_query: { message: secret } },
+      { message: { ...message, forward_origin: {}, caption: secret.text } },
+      { channel_post: { ...message, reply_to_message: secret } },
+    ]) {
+      expect(JSON.stringify(adapter.ingress(payload, { ...ctx, accountId }))).not.toContain("PRIVATE-MARKER");
+    }
+  }
+});
+test("the latest visitor can have zero questions even when another visitor asked one", async () => {
+  const { answer } = await import("./queries");
+  const profile = "b".repeat(32);
+  const calls: string[] = [];
+  const response = await answer("Что спрашивал последний посетитель?", async (q) => {
+    calls.push(q.report);
+    if (q.report === "profiles") return { rows: [{ profile, questions: 0 }] };
+    expect(q.profile).toBe(profile);
+    return { rows: [] };
+  });
+  expect(calls).toEqual(["profiles", "turns"]);
+  expect(response.text).toContain("нет записанных вопросов");
+});
+test("GitHub follow-up keeps the first project and its original reporting period", async () => {
+  const { answer, accepts } = await import("./queries");
+  const a = { path: "/projects/1", name: "A", views: 12, github: 2, visitors: 5 },
+    b = { path: "/projects/2", name: "B", views: 10, github: 3, visitors: 4 };
+  const first = await answer("Какой проект самый просматриваемый вчера?", async () => ({ ranking: [a, b] }));
+  const q = "Сколько из них перешли на GitHub?";
+  expect(accepts(q, first.next)).toBe(true);
+  const next = await answer(
+    q,
+    async (q) => {
+      expect(q.from).toBe(first.next.from);
+      return { ranking: [b, a], observed: { pages: [b, a] } };
+    },
+    first.next,
+  );
+  expect(next.text).toContain("2 из 5");
+  expect(next.text).toContain("40%");
+  expect(next.text).not.toContain("3 из 4");
+});
+
+test("only authenticated sanitized owner updates reach the native webhook", async () => {
+  const key = "x".repeat(36);
+  const forwarded: string[] = [];
+  const reports = new OwnerReports(
+    () => owner,
+    async () => ({ visitors: 42 }),
+    "default",
+  );
+  const handler = webhook(
+    reports,
+    "default",
+    () => key,
+    async (body, token) => {
+      expect(token).toBe(key);
+      forwarded.push(body);
+      return 200;
+    },
+  );
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw Error("missing address");
+    const send = async (token: string) => {
+      const value = update("Сколько сегодня посетителей на сайте?");
+      return (
+        await fetch("http://127.0.0.1:" + addr.port, {
+          method: "POST",
+          headers: { "X-Telegram-Bot-Api-Secret-Token": token },
+          body: JSON.stringify({ ...value, message: { ...value.message, quote: { text: "private-marker" } } }),
+        })
+      ).status;
+    };
+    expect(await send("y".repeat(36))).toBe(403);
+    expect(forwarded).toHaveLength(0);
+    expect(await send(key)).toBe(200);
+    expect(forwarded).toHaveLength(1);
+    expect(forwarded[0]).not.toMatch(/private-marker|посетителей/);
+    const content = JSON.parse(forwarded[0]).message.text;
+    expect((await reports.dispatch({ content, isGroup: false, messageId: "19" }, ctx))?.text).toContain("42");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });

@@ -7,7 +7,12 @@
     "additionalProperties": false,
     "properties": {
       "verifiedIsolation": { "type": "boolean", "default": false },
-      "account": { "type": "string", "minLength": 1 }
+      "account": { "type": "string", "minLength": 1 },
+      "additionalAccounts": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$" }
+      }
     }
   }
 }
