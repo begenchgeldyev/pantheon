@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { createServer } from "node:http";
-import { OwnerReports, webhook } from "./index";
+import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { OwnerReports, privateRetryLedger, webhook } from "./index";
 const owner = "12345";
 const sent: [string, string, string][] = [];
 const sendPrivate = async (account: string, chat: string, text: string) => {
@@ -25,6 +28,34 @@ const ctx = {
   sessionKey: "agent:zeus:main",
   conversationId: owner,
 };
+const webhookSecret = "x".repeat(36);
+async function post(handler: ReturnType<typeof webhook>, input: unknown, token = webhookSecret) {
+  const req = {
+    method: "POST",
+    headers: { "x-telegram-bot-api-secret-token": token },
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(JSON.stringify(input));
+    },
+  };
+  const res = { statusCode: 0, end() {} };
+  await handler(req as unknown as IncomingMessage, res as ServerResponse);
+  return res.statusCode;
+}
+function dispatch(reports: OwnerReports, input: ReturnType<typeof update>) {
+  const { text, message_id } = input.message;
+  return reports.dispatch({ content: text, messageId: String(message_id), isGroup: false }, ctx);
+}
+function memoryRetryLedger() {
+  const keys = new Set<string>();
+  return {
+    has: (key: string) => keys.has(key),
+    reserve(key: string) {
+      if (keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    },
+  };
+}
 test("owner-only one-shot scope, plain questions and fresh follow-up", async () => {
   const reads: unknown[] = [];
   const adapter = new OwnerReports(
@@ -35,6 +66,7 @@ test("owner-only one-shot scope, plain questions and fresh follow-up", async () 
     },
     "default",
     sendPrivate,
+    memoryRetryLedger(),
   );
   const send = async (text: string, id: number) => {
     const clean = adapter.ingress(update(text, id), ctx);
@@ -58,6 +90,7 @@ test("strip structured private content, deny impersonation", async () => {
     },
     "default",
     sendPrivate,
+    memoryRetryLedger(),
   );
   const raw = update("sensitive");
   const forward = { ...raw, message: { ...raw.message, forward_origin: { type: "user" } } };
@@ -90,6 +123,7 @@ test("suppress forwarded disclosures and deny other routes before private reads"
     },
     "default",
     sendPrivate,
+    memoryRetryLedger(),
   );
   for (const change of [
     { senderId: "0" },
@@ -145,6 +179,7 @@ test("read only recorded turns across profiles and neutralize outbound directive
     },
     "default",
     sendPrivate,
+    memoryRetryLedger(),
   );
   const raw = adapter.ingress(update("Что спрашивали в терминале сегодня?", 101), ctx);
   const result = await adapter.dispatch({ content: raw.message.text, messageId: "101", isGroup: false }, ctx);
@@ -179,6 +214,7 @@ test("edited quotes, callbacks and forwarded messages on every Telegram account 
     },
     "default",
     sendPrivate,
+    memoryRetryLedger(),
   );
   const { message } = update("ordinary");
   const secret = { text: "PRIVATE-MARKER" };
@@ -235,56 +271,175 @@ test("GitHub follow-up keeps the first project and its original reporting period
 });
 
 test("only authenticated sanitized owner updates reach the native webhook", async () => {
-  const key = "x".repeat(36);
   const forwarded: string[] = [];
   const reports = new OwnerReports(
     () => owner,
     async () => ({ visitors: 42 }),
     "default",
     sendPrivate,
+    memoryRetryLedger(),
   );
   const handler = webhook(
     reports,
     "default",
-    () => key,
+    () => webhookSecret,
     async (body, token) => {
-      expect(token).toBe(key);
+      expect(token).toBe(webhookSecret);
       forwarded.push(body);
       return forwarded.length === 1 ? 503 : 200;
     },
   );
-  const server = createServer(handler);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const raw = update("Сколько сегодня посетителей на сайте?");
+  const input = { ...raw, message: { ...raw.message, quote: { text: "private-marker" } } };
+  expect(await post(handler, input, "y".repeat(36))).toBe(403);
+  expect(forwarded).toHaveLength(0);
+  expect(await post(handler, input)).toBe(502);
+  expect(await post(handler, input)).toBe(200);
+  expect(await post(handler, input)).toBe(200);
+  expect(forwarded).toHaveLength(2);
+  expect(JSON.parse(forwarded[0]).message.text).toBe(JSON.parse(forwarded[1]).message.text);
+  expect(forwarded[0]).not.toMatch(/private-marker|посетителей/);
+  const safe = JSON.parse(forwarded[0]);
+  const start = sent.length;
+  for (let i = 0; i < 2; i++) expect(await dispatch(reports, safe)).toEqual({ handled: true });
+  expect(sent).toHaveLength(start + 1);
+  expect(sent.at(-1)?.[2]).toContain("42");
+});
+
+test.each(["restart", "ledger expiry"])("a failed private follow-up is not relayed raw after %s", async (boundary) => {
+  const directory = mkdtempSync(join(tmpdir(), "portfolio-retries-"));
+  const original = Date.now;
+  let clock = original();
+  Date.now = () => clock;
   try {
-    const addr = server.address();
-    if (!addr || typeof addr === "string") throw Error("missing address");
-    const send = async (token: string) => {
-      const value = update("Сколько сегодня посетителей на сайте?");
-      return (
-        await fetch("http://127.0.0.1:" + addr.port, {
-          method: "POST",
-          headers: { "X-Telegram-Bot-Api-Secret-Token": token },
-          body: JSON.stringify({ ...value, message: { ...value.message, quote: { text: "private-marker" } } }),
-        })
-      ).status;
+    const make = () =>
+      new OwnerReports(
+        () => owner,
+        async () => ({ visitors: 1 }),
+        "default",
+        async () => {},
+        privateRetryLedger(directory),
+      );
+    const reports = make();
+    const first = update("Сколько было посетителей?", 91);
+    await dispatch(reports, reports.ingress(first, ctx));
+    clock += 899000;
+    const follow = update("А вчера?", 92);
+    const forwarded: ReturnType<typeof update>[] = [];
+    const relay = async (body: string) => {
+      forwarded.push(JSON.parse(body));
+      return forwarded.length <= 2 ? 503 : 200;
     };
-    expect(await send("y".repeat(36))).toBe(403);
-    expect(forwarded).toHaveLength(0);
-    expect(await send(key)).toBe(502);
-    expect(await send(key)).toBe(200);
-    expect(await send(key)).toBe(200);
-    expect(forwarded).toHaveLength(2);
-    expect(JSON.parse(forwarded[0]).message.text).toBe(JSON.parse(forwarded[1]).message.text);
-    expect(forwarded[0]).not.toMatch(/private-marker|посетителей/);
-    const content = JSON.parse(forwarded[0]).message.text;
-    const start = sent.length;
-    for (let i = 0; i < 2; i++)
-      expect(await reports.dispatch({ content, isGroup: false, messageId: "19" }, ctx)).toEqual({ handled: true });
-    expect(sent).toHaveLength(start + 1);
-    expect(sent.at(-1)?.[2]).toContain("42");
+    const live = webhook(reports, "default", () => webhookSecret, relay);
+    expect(await post(live, follow)).toBe(502);
+    expect(forwarded[0].message.text).toStartWith("portfolio-request-");
+    clock += 2000;
+    expect(await post(live, follow)).toBe(502);
+    expect(forwarded[1]).toEqual(forwarded[0]);
+    const markers = readdirSync(directory).sort();
+    expect(markers).toEqual([`91.${first.message.date}`, `92.${follow.message.date}`]);
+    expect(markers.map((name) => statSync(join(directory, name)).size)).toEqual([0, 0]);
+    if (boundary === "ledger expiry") clock += 301000;
+    const handler = webhook(boundary === "restart" ? make() : reports, "default", () => webhookSecret, relay);
+    const ordinary = update("А вчера?", 93);
+    expect(await post(handler, follow)).toBe(200);
+    expect(await post(handler, ordinary)).toBe(200);
+    expect(forwarded).toEqual([forwarded[0], forwarded[0], ordinary]);
+    clock += 8 * 86400000;
+    const reusedId = update("А вчера?", follow.update_id);
+    expect(await post(handler, reusedId)).toBe(200);
+    expect(forwarded.at(-1)).toEqual(reusedId);
   } finally {
-    server.closeAllConnections();
-    server.close();
+    Date.now = original;
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test("an unavailable retry ledger fails closed before forwarding owner text", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "portfolio-retries-"));
+  try {
+    const lookup = async () => ({ visitors: 1 });
+    const send = async () => {};
+    const ledger = privateRetryLedger(directory);
+    const reports = new OwnerReports(() => owner, lookup, "default", send, {
+      has: ledger.has,
+      reserve: () => {
+        throw Error("write failed");
+      },
+    });
+    const raw = update("Сколько было посетителей?", 100);
+    const forwarded: string[] = [];
+    const relay = async (body: string) => {
+      forwarded.push(body);
+      return 200;
+    };
+    expect(await post(webhook(reports, "default", () => webhookSecret, relay), raw)).toBe(503);
+    const recovered = new OwnerReports(() => owner, lookup, "default", send, ledger);
+    const handler = webhook(recovered, "default", () => webhookSecret, relay);
+    expect(await post(handler, raw)).toBe(200);
+    chmodSync(directory, 0o755);
+    expect(await post(handler, raw)).toBe(503);
+    expect(await post(handler, update("А вчера?", 102))).toBe(503);
+    expect(forwarded).toHaveLength(1);
+    expect(JSON.parse(forwarded[0]).message.text).toStartWith("portfolio-request-");
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test("dispatch uses the report scope captured at ingress even after another report", async () => {
+  const reads: import("./queries").Query[] = [];
+  const reports = new OwnerReports(
+    () => owner,
+    async (q) => {
+      reads.push(q);
+      return {};
+    },
+    "default",
+    async () => {},
+    memoryRetryLedger(),
+  );
+  await dispatch(reports, reports.ingress(update("Покажи список посетителей за 2026-12-10", 94), ctx));
+  const follow = reports.ingress(update("Дальше", 95), ctx);
+  await dispatch(reports, reports.ingress(update("Сколько было посетителей за 2026-12-11?", 96), ctx));
+  await dispatch(reports, follow);
+  expect(reads).toEqual([
+    { report: "profiles", from: "2026-12-10", to: "2026-12-10", page: 1 },
+    { report: "summary", from: "2026-12-11", to: "2026-12-11" },
+    { report: "profiles", from: "2026-12-10", to: "2026-12-10", page: 2 },
+  ]);
+});
+
+test("dispatch asks for scope without a read when the captured context expires", async () => {
+  const original = Date.now;
+  let clock = original();
+  Date.now = () => clock;
+  try {
+    const reads: import("./queries").Query[] = [];
+    const replies: string[] = [];
+    const reports = new OwnerReports(
+      () => owner,
+      async (q) => {
+        reads.push(q);
+        return {};
+      },
+      "default",
+      async (_account, _owner, text) => {
+        replies.push(text);
+      },
+      memoryRetryLedger(),
+    );
+    await dispatch(reports, reports.ingress(update("Покажи список посетителей за 2026-12-10", 97), ctx));
+    clock += 899000;
+    const follow = reports.ingress(update("А вчера?", 98), ctx);
+    clock += 2000;
+    await dispatch(reports, reports.ingress(update("Сколько было посетителей за 2026-12-11?", 99), ctx));
+    expect(await dispatch(reports, follow)).toEqual({ handled: true });
+    expect(reads).toHaveLength(2);
+    expect(replies).toHaveLength(3);
+    expect(replies.at(-1)).toMatch(/укажи.*период/i);
+  } finally {
+    Date.now = original;
   }
 });
 test("latest visitor spans retention unless the owner explicitly limits dates", async () => {
@@ -321,6 +476,7 @@ test("private retries never fall through to ordinary text once follow-up context
       async () => ({ visitors: 1 }),
       "default",
       sendPrivate,
+      memoryRetryLedger(),
     );
     const first = reports.ingress(update("Сколько было посетителей?", 81), ctx);
     await reports.dispatch({ isGroup: false, content: first.message.text, messageId: "81" }, ctx);

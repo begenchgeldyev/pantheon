@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import type { OpenClawPluginApi, OpenClawPluginDefinition } from "openclaw/plugin-sdk/plugin-entry";
 import { accepts, answer, type Context, type Query, type Read, type Result } from "./queries";
@@ -59,11 +59,51 @@ type Message = {
   sessionKey?: string;
   channel?: string;
 };
-type Pending = { owner: string; id: string; expires: number; text: string };
+type Pending = { owner: string; id: string; expires: number; text: string; prior?: Context };
+type RetryLedger = { has(key: string): boolean; reserve(key: string): boolean };
 const placeholder = "portfolio-request-";
 const blocked: { handled: true; text?: string } = { handled: true };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object";
 const route = "agent:zeus:main";
+
+export function privateRetryLedger(directory: string): RetryLedger {
+  const marker = (key: string) => {
+    if (!/^-?\d+\.-?\d+$/.test(key)) throw Error("Invalid retry key");
+    return directory + "/" + key;
+  };
+  const verify = (s: Stats) => {
+    if (!s.isDirectory() || s.uid !== process.getuid?.() || (s.mode & 0o777) !== 0o700)
+      throw Error("Invalid retry ledger");
+  };
+  return {
+    has(key) {
+      verify(lstatSync(directory));
+      return lstatSync(marker(key), { throwIfNoEntry: false }) !== undefined;
+    },
+    reserve(key) {
+      const dir = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        verify(fstatSync(dir));
+        let fd: number;
+        try {
+          fd = openSync(marker(key), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+          throw error;
+        }
+        try {
+          fsyncSync(fd);
+          fsyncSync(dir);
+          return true;
+        } finally {
+          closeSync(fd);
+        }
+      } finally {
+        closeSync(dir);
+      }
+    },
+  };
+}
 
 function stripQuoted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripQuoted);
@@ -107,6 +147,7 @@ export class OwnerReports {
     private lookup: Read,
     private account: string,
     private send: PrivateSender,
+    private retries: RetryLedger,
   ) {}
   private identity() {
     try {
@@ -138,16 +179,11 @@ export class OwnerReports {
     const raw = input.message;
     if (!object(raw) || !object(raw.chat) || !object(raw.from)) return stripQuoted(input) as T;
     const owner = this.identity();
-    const mine =
-      ctx.accountId === this.account &&
-      owner &&
-      String(raw.chat.id) === owner &&
-      raw.chat.type === "private" &&
-      String(raw.from.id) === owner;
+    const direct = raw.chat.type === "private" && String(raw.chat.id) === String(raw.from.id) && ctx.accountId === this.account;
+    const mine = direct && owner && String(raw.from.id) === owner;
     const now = Date.now();
     for (const [k, v] of this.pending) if (v.expires <= now) this.pending.delete(k);
     for (const [k, v] of this.recent) if (v.expires <= now) this.recent.delete(k);
-    const message = stripQuoted(raw);
     const sanitized = (text: string) =>
       ({
         update_id: input.update_id,
@@ -160,24 +196,22 @@ export class OwnerReports {
       raw.sender_chat
     )
       return sanitized(placeholder + "denied");
-    const update = input.update_id;
-    // A follow-up may no longer match intent by the time Telegram retries it.
-    const previous = ctx.accountId === this.account && typeof update === "number" ? this.recent.get(update) : undefined;
-    if (!previous && (typeof raw.text !== "string" || !accepts(raw.text, mine ? this.prior : undefined)))
-      return { update_id: input.update_id, message } as T;
-    if (!mine || !owner || raw.from.is_bot || typeof raw.text !== "string") return sanitized(placeholder + "denied");
-    if (
-      typeof update !== "number" ||
-      !Number.isSafeInteger(update) ||
-      !Number.isSafeInteger(raw.message_id) ||
-      typeof raw.date !== "number" ||
-      Math.abs(now - raw.date * 1000) > 120000
-    )
-      return sanitized(placeholder + "denied");
-    if (previous) {
-      const request = this.pending.get(previous.key);
+    const update =
+      typeof input.update_id === "number" && Number.isSafeInteger(input.update_id) ? input.update_id : undefined;
+    const date = typeof raw.date === "number" && Number.isSafeInteger(raw.date) ? raw.date : undefined;
+    const retryKey = direct && update !== undefined ? `${update}.${date ?? 0}` : undefined;
+    const previous = retryKey === undefined || update === undefined ? undefined : this.recent.get(update);
+    const reserved = retryKey !== undefined && this.retries.has(retryKey);
+    const fresh =
+      Number.isSafeInteger(raw.message_id) && date !== undefined && Math.abs(now - date * 1000) <= 120000;
+    if (previous || reserved) {
+      const request = previous && !previous.admitted ? this.pending.get(previous.key) : undefined;
       if (
-        !previous.admitted &&
+        reserved &&
+        mine &&
+        !raw.from.is_bot &&
+        fresh &&
+        previous &&
         request &&
         request.owner === owner &&
         request.id === String(raw.message_id) &&
@@ -186,10 +220,22 @@ export class OwnerReports {
         return sanitized(previous.key);
       return sanitized(placeholder + "denied");
     }
-    if (this.pending.size >= 32 || this.recent.size >= 512) return sanitized(placeholder + "denied");
+    const prior = mine && this.prior && this.prior.expires > now ? this.prior : undefined;
+    if (typeof raw.text !== "string" || !accepts(raw.text, prior))
+      return { update_id: input.update_id, message: stripQuoted(raw) } as T;
+    if (!mine || !owner || raw.from.is_bot || update === undefined || retryKey === undefined)
+      return sanitized(placeholder + "denied");
+    if (!this.retries.reserve(retryKey) || !fresh || this.pending.size >= 32 || this.recent.size >= 512)
+      return sanitized(placeholder + "denied");
     const key = placeholder + crypto.randomUUID();
     this.recent.set(update, { expires: now + 300000, key, admitted: false });
-    this.pending.set(key, { owner, text: raw.text, id: String(raw.message_id), expires: now + 30000 });
+    this.pending.set(key, {
+      owner,
+      text: raw.text,
+      id: String(raw.message_id),
+      expires: now + 30000,
+      prior: prior && { ...prior },
+    });
     setTimeout(() => this.pending.delete(key), 30000).unref();
     return sanitized(key);
   }
@@ -221,18 +267,21 @@ export class OwnerReports {
     let text: string;
     let next: Context | undefined;
     try {
-      const prior = this.prior && this.prior.expires > Date.now() ? this.prior : undefined;
-      const result = await answer(
-        item.text,
-        (q) => {
-          if (!valid()) throw Error("Expired");
-          return this.lookup(q);
-        },
-        prior,
-      );
-      next = result.next;
-      // Visitor text must stay literal even when the channel parses delivery directives.
-      text = result.text.replace(/\[\[/g, "[\u200b[").replace(/MEDIA:/gi, "MEDIA\u200b:");
+      if (item.prior && item.prior.expires <= Date.now()) {
+        text = "Срок действия контекста истёк. Укажи тему отчёта и период заново.";
+      } else {
+        const result = await answer(
+          item.text,
+          (q) => {
+            if (!valid()) throw Error("Expired");
+            return this.lookup(q);
+          },
+          item.prior,
+        );
+        next = result.next;
+        // Visitor text must stay literal even when the channel parses delivery directives.
+        text = result.text.replace(/\[\[/g, "[\u200b[").replace(/MEDIA:/gi, "MEDIA\u200b:");
+      }
     } catch {
       text = "Не удалось получить отчёт. Проверь период и доступность сайта.";
     }
@@ -307,14 +356,15 @@ export default {
   register(api: OpenClawPluginApi) {
     const config = api.pluginConfig;
     if (config?.verifiedIsolation !== true || typeof config.account !== "string" || !config.account) return;
+    const accounts = [config.account, ...(Array.isArray(config.additionalAccounts) ? config.additionalAccounts : [])];
+    if (!accounts.every((id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id))) return;
     const reports = new OwnerReports(
       () => privateValue("bin/remind-impl/owner-chat"),
       read,
       config.account,
       sendPrivate,
+      privateRetryLedger(homedir() + "/.config/pantheon/portfolio-retries-" + config.account),
     );
-    const accounts = [config.account, ...(Array.isArray(config.additionalAccounts) ? config.additionalAccounts : [])];
-    if (!accounts.every((id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id))) return;
     const ids = [...new Set(accounts)];
     function secret(id: string) {
       const keys = ids.map((account) => privateValue(".config/pantheon/portfolio-webhook-" + account));
