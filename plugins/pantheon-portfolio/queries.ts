@@ -78,7 +78,7 @@ const shift = (value: string, n: number) => date(Date.parse(value) + n * day);
 const num = (v: unknown) => v ?? "нет данных";
 const sec = (v?: number | null) => (v == null ? "нет замеров" : Math.round(v / 1000) + " с");
 const intent =
-  /сколько.*(?:сайт|пользовател|человек|вопросов|онлайн)|(?:какие|какой|куда|кто).*(?:проект|заходил|ссылк)|активно.*врем|среднее время|пос[ие]тител|посещаем|просмотр|переход|переходил|клик|статистик.*сайт|аналитик|портфолио|трафик|источник.*сайт|откуда.*приш|скача.*резюме|популяр.*проект|времени.*сайт|спрашива.*терминал|задава.*терминал|вопрос.*терминал|переписк.*терминал|просматриваем|(?:профил[ья]|profile) [a-f0-9]{32}|^\/portfolio\b/i;
+  /сколько.*(?:сайт|пользовател|человек|вопросов|онлайн)|(?:какие|какой|каком|куда|кто).*(?:проект|заходил|ссылк)|активно.*врем|среднее время|пос[ие]тител|посещаем|просмотр|переход|переходил|клик|статистик.*сайт|аналитик|портфолио|трафик|источник.*сайт|откуда.*приш|скача.*резюме|популяр.*проект|времени.*сайт|спрашива.*терминал|задава.*терминал|вопрос.*терминал|переписк.*терминал|просматриваем|(?:профил[ья]|profile) [a-f0-9]{32}|^\/portfolio\b/i;
 const follow =
   /^(?:(?:а |и |за )?(?:сегодня|вчера|позавчера|недел|месяц|за |в прошл|подробнее|следующ|ещё|еще|сравни|сколько из них|откуда они|дальше|у него|по дням|ссылк|проект|по источникам|что (?:он|они)|вопросы))/i;
 const detail = /профил|переписк|диалог|спрашива|вопросы|что делал|путь посетител|истори.*посетител/;
@@ -115,6 +115,7 @@ function range(text: string, prior?: Context) {
     return { from: end.slice(0, 8) + "01", to: end };
   }
   if (/месяц/.test(text)) return { from: today.slice(0, 8) + "01", to: today };
+  if (!/сегодня/.test(text) && /последн\S*\s+посетител/.test(text)) return { from: shift(today, -30), to: today };
   if (!/сегодня/.test(text) && prior) return { from: prior.from, to: prior.to };
   return { from: today, to: today };
 }
@@ -128,7 +129,7 @@ function ranking(title: string, pairs?: Pair[]) {
       .join(", ") || "нет данных")
   );
 }
-function overview(text: string, r: Result) {
+function overview(text: string, r: Result, next?: Context) {
   const a = r.observed;
   const rows = [`Просмотры — ${num(r.views)}. Посетители — ${num(r.visitors)}.`];
   if (r.coverage?.partial || r.coverage?.truncated) rows.push("Неполное покрытие периода.");
@@ -161,6 +162,9 @@ function overview(text: string, r: Result) {
       .map((p) => ({ ...p, stats: a?.pages?.find((i) => i.path === p.path) }));
     if (/дольш|врем/.test(text)) projects.sort((a, b) => (b.stats?.meanMs ?? 0) - (a.stats?.meanMs ?? 0));
     if (/github/.test(text)) projects.sort((a, b) => (b.stats?.github ?? 0) - (a.stats?.github ?? 0));
+    if (next)
+      next.project =
+        projects.find((p) => text.includes(p.path) || text.includes(p.name.toLowerCase()))?.path ?? projects[0]?.path;
     for (const p of projects.slice(0, 10))
       rows.push(
         `${p.name} · ${p.views} просм. · ${num(p.stats?.visitors)} посет. · GitHub ${num(p.stats?.github)} · ${sec(p.stats?.meanMs)}`,
@@ -291,11 +295,8 @@ export async function answer(question: string, read: Read, prior?: Context) {
         );
       return { next, text: lines.join("\n") };
     }
-    if (subject === "проект")
-      next.project =
-        projects.find((p) => text.includes(p.path) || text.includes(p.name.toLowerCase()))?.path ?? projects[0]?.path;
     const focus = text + " " + (subject ?? "");
-    lines.push(overview(focus, main));
+    lines.push(overview(focus, main, next));
     if (/сравн|относительно/.test(text)) {
       const duration = 1 + (Date.parse(to) - Date.parse(from)) / day;
       const prev = { from: shift(from, -duration), to: shift(from, -1) };

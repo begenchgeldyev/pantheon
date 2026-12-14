@@ -78,15 +78,35 @@ function stripQuoted(value: unknown): unknown {
   );
 }
 
+type PrivateSender = (account: string, owner: string, text: string) => Promise<void>;
+
+// Bypass the gateway's outbound transcript mirror and Telegram prompt cache.
+async function sendPrivate(account: string, owner: string, text: string) {
+  const token = privateValue(".config/pantheon/portfolio-bot-" + account);
+  if (!/^[1-9]\d{3,19}:[A-Za-z0-9_-]{30,128}$/.test(token)) throw Error("Invalid configuration");
+  const response = await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {
+    method: "POST",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: owner, text, protect_content: true, link_preview_options: { is_disabled: true } }),
+  });
+  const receipt = await response.json();
+  if (!response.ok || receipt?.ok !== true || String(receipt.result?.chat?.id) !== owner)
+    throw Error("Unconfirmed delivery");
+}
+
 export class OwnerReports {
   private pending = new Map<string, Pending>();
-  private recent = new Map<number, number>();
+  private recent = new Map<number, { expires: number; key: string; admitted: boolean }>();
   private prior?: Context;
   private lastOwner?: string;
   constructor(
     private owner: () => string,
     private lookup: Read,
     private account: string,
+    private send: PrivateSender,
   ) {}
   private identity() {
     try {
@@ -105,7 +125,13 @@ export class OwnerReports {
       const { message: origin, ...callback_query } = input.callback_query;
       const ref =
         object(origin) && object(origin.chat)
-          ? { message_id: origin.message_id, chat: origin.chat, date: origin.date }
+          ? {
+              message_id: origin.message_id,
+              chat: origin.chat,
+              date: origin.date,
+              message_thread_id: origin.message_thread_id,
+              is_topic_message: origin.is_topic_message,
+            }
           : undefined;
       return { update_id: input.update_id, callback_query: stripQuoted({ ...callback_query, message: ref }) } as T;
     }
@@ -120,7 +146,7 @@ export class OwnerReports {
       String(raw.from.id) === owner;
     const now = Date.now();
     for (const [k, v] of this.pending) if (v.expires <= now) this.pending.delete(k);
-    for (const [k, v] of this.recent) if (v <= now) this.recent.delete(k);
+    for (const [k, v] of this.recent) if (v.expires <= now) this.recent.delete(k);
     const message = stripQuoted(raw);
     const sanitized = (text: string) =>
       ({
@@ -143,17 +169,32 @@ export class OwnerReports {
       !Number.isSafeInteger(update) ||
       !Number.isSafeInteger(raw.message_id) ||
       typeof raw.date !== "number" ||
-      Math.abs(now - raw.date * 1000) > 120000 ||
-      this.recent.has(update) ||
-      this.pending.size >= 32 ||
-      this.recent.size >= 512
+      Math.abs(now - raw.date * 1000) > 120000
     )
       return sanitized(placeholder + "denied");
-    this.recent.set(update, now + 300000);
+    const previous = this.recent.get(update);
+    if (previous) {
+      const request = this.pending.get(previous.key);
+      if (
+        !previous.admitted &&
+        request &&
+        request.owner === owner &&
+        request.id === String(raw.message_id) &&
+        request.text === raw.text
+      )
+        return sanitized(previous.key);
+      return sanitized(placeholder + "denied");
+    }
+    if (this.pending.size >= 32 || this.recent.size >= 512) return sanitized(placeholder + "denied");
     const key = placeholder + crypto.randomUUID();
+    this.recent.set(update, { expires: now + 300000, key, admitted: false });
     this.pending.set(key, { owner, text: raw.text, id: String(raw.message_id), expires: now + 30000 });
     setTimeout(() => this.pending.delete(key), 30000).unref();
     return sanitized(key);
+  }
+  admitted(update: number, key: unknown) {
+    const entry = this.recent.get(update);
+    if (entry && entry.key === key) entry.admitted = true;
   }
   async dispatch(event: Message, ctx: Delivery) {
     const key = event.content?.trim();
@@ -176,6 +217,8 @@ export class OwnerReports {
       (!event.sessionKey || event.sessionKey === route) &&
       (!event.channel || event.channel === "telegram");
     if (!valid()) return blocked;
+    let text: string;
+    let next: Context | undefined;
     try {
       const prior = this.prior && this.prior.expires > Date.now() ? this.prior : undefined;
       const result = await answer(
@@ -186,16 +229,21 @@ export class OwnerReports {
         },
         prior,
       );
-      if (!valid()) return blocked;
-      this.prior = result.next;
+      next = result.next;
       // Visitor text must stay literal even when the channel parses delivery directives.
-      const text = result.text.replace(/\[\[/g, "[\u200b[").replace(/MEDIA:/gi, "MEDIA\u200b:");
-      return { handled: true, text };
+      text = result.text.replace(/\[\[/g, "[\u200b[").replace(/MEDIA:/gi, "MEDIA\u200b:");
     } catch {
-      return valid()
-        ? { handled: true, text: "Не удалось получить отчёт. Проверь период и доступность сайта." }
-        : blocked;
+      text = "Не удалось получить отчёт. Проверь период и доступность сайта.";
     }
+    if (!valid()) return blocked;
+    try {
+      await this.send(this.account, item.owner, text);
+      if (valid() && next) this.prior = next;
+    } catch {
+      // A transport failure can mean Telegram accepted the message. Never replay it.
+      console.warn("Portfolio report delivery unconfirmed");
+    }
+    return blocked;
   }
 }
 
@@ -238,11 +286,14 @@ export function webhook(reports: OwnerReports, accountId: string, secret: () => 
         chunks.push(Buffer.from(chunk));
       }
       const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (!object(input) || !Number.isSafeInteger(input.update_id)) return finish(400);
+      if (!object(input) || typeof input.update_id !== "number" || !Number.isSafeInteger(input.update_id))
+        return finish(400);
       const safe = reports.ingress(input, { accountId, channelId: "telegram" });
       if (object(safe.message) && safe.message.text === placeholder + "denied") return finish(200);
       const status = await forward(JSON.stringify(safe), key);
-      finish(status === 200 || status === 204 ? 200 : 502);
+      if (status !== 200 && status !== 204) return finish(502);
+      if (object(safe.message)) reports.admitted(input.update_id, safe.message.text);
+      finish(200);
     } catch {
       finish(503);
     }
@@ -255,7 +306,12 @@ export default {
   register(api: OpenClawPluginApi) {
     const config = api.pluginConfig;
     if (config?.verifiedIsolation !== true || typeof config.account !== "string" || !config.account) return;
-    const reports = new OwnerReports(() => privateValue("bin/remind-impl/owner-chat"), read, config.account);
+    const reports = new OwnerReports(
+      () => privateValue("bin/remind-impl/owner-chat"),
+      read,
+      config.account,
+      sendPrivate,
+    );
     const accounts = [config.account, ...(Array.isArray(config.additionalAccounts) ? config.additionalAccounts : [])];
     if (!accounts.every((id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id))) return;
     const ids = [...new Set(accounts)];

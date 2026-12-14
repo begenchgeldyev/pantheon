@@ -2,6 +2,10 @@ import { expect, test } from "bun:test";
 import { createServer } from "node:http";
 import { OwnerReports, webhook } from "./index";
 const owner = "12345";
+const sent: [string, string, string][] = [];
+const sendPrivate = async (account: string, chat: string, text: string) => {
+  sent.push([account, chat, text]);
+};
 function update(text: string, id = 19) {
   return {
     update_id: id,
@@ -30,12 +34,15 @@ test("owner-only one-shot scope, plain questions and fresh follow-up", async () 
       return { visitors: 5, views: 17, coverage: {}, observed: { returning: 1, periods: 8 } };
     },
     "default",
+    sendPrivate,
   );
   const send = async (text: string, id: number) => {
     const clean = adapter.ingress(update(text, id), ctx);
     const event = { isGroup: false, content: clean.message.text, messageId: String(id) };
     const response = await adapter.dispatch(event, ctx);
-    expect(response?.text).toContain("5");
+    expect(response).toEqual({ handled: true });
+    expect(sent.at(-1)?.slice(0, 2)).toEqual(["default", owner]);
+    expect(sent.at(-1)?.[2]).toContain("5");
     expect((await adapter.dispatch(event, ctx))?.text).toBeUndefined();
   };
   await send("Сколько сегодня посетителей на сайте?", 4);
@@ -50,6 +57,7 @@ test("strip structured private content, deny impersonation", async () => {
       throw Error("unexpected read");
     },
     "default",
+    sendPrivate,
   );
   const raw = update("sensitive");
   const forward = { ...raw, message: { ...raw.message, forward_origin: { type: "user" } } };
@@ -81,6 +89,7 @@ test("suppress forwarded disclosures and deny other routes before private reads"
       return { views: 100 };
     },
     "default",
+    sendPrivate,
   );
   for (const change of [
     { senderId: "0" },
@@ -135,12 +144,14 @@ test("read only recorded turns across profiles and neutralize outbound directive
       };
     },
     "default",
+    sendPrivate,
   );
   const raw = adapter.ingress(update("Что спрашивали в терминале сегодня?", 101), ctx);
   const result = await adapter.dispatch({ content: raw.message.text, messageId: "101", isGroup: false }, ctx);
-  expect(result?.text).toContain("Ответ");
-  expect(result?.text).not.toContain("MEDIA:");
-  expect(result?.text).not.toContain("[[");
+  expect(result).toEqual({ handled: true });
+  expect(sent.at(-1)?.[2]).toContain("Ответ");
+  expect(sent.at(-1)?.[2]).not.toContain("MEDIA:");
+  expect(sent.at(-1)?.[2]).not.toContain("[[");
 });
 
 test("the pinned SDK can register a guarded webhook before private dispatch", async () => {
@@ -167,9 +178,18 @@ test("edited quotes, callbacks and forwarded messages on every Telegram account 
       throw Error("no reads");
     },
     "default",
+    sendPrivate,
   );
   const { message } = update("ordinary");
   const secret = { text: "PRIVATE-MARKER" };
+  const origin = { ...message, message_thread_id: 33, is_topic_message: true, ...secret };
+  expect(adapter.ingress({ callback_query: { message: origin } }, ctx).callback_query.message).toEqual({
+    message_id: message.message_id,
+    chat: message.chat,
+    date: message.date,
+    message_thread_id: 33,
+    is_topic_message: true,
+  });
   for (const accountId of ["default", "other"]) {
     for (const payload of [
       { edited_message: { ...message, quote: secret } },
@@ -221,6 +241,7 @@ test("only authenticated sanitized owner updates reach the native webhook", asyn
     () => owner,
     async () => ({ visitors: 42 }),
     "default",
+    sendPrivate,
   );
   const handler = webhook(
     reports,
@@ -229,7 +250,7 @@ test("only authenticated sanitized owner updates reach the native webhook", asyn
     async (body, token) => {
       expect(token).toBe(key);
       forwarded.push(body);
-      return 200;
+      return forwarded.length === 1 ? 503 : 200;
     },
   );
   const server = createServer(handler);
@@ -249,13 +270,43 @@ test("only authenticated sanitized owner updates reach the native webhook", asyn
     };
     expect(await send("y".repeat(36))).toBe(403);
     expect(forwarded).toHaveLength(0);
+    expect(await send(key)).toBe(502);
     expect(await send(key)).toBe(200);
-    expect(forwarded).toHaveLength(1);
+    expect(await send(key)).toBe(200);
+    expect(forwarded).toHaveLength(2);
+    expect(JSON.parse(forwarded[0]).message.text).toBe(JSON.parse(forwarded[1]).message.text);
     expect(forwarded[0]).not.toMatch(/private-marker|посетителей/);
     const content = JSON.parse(forwarded[0]).message.text;
-    expect((await reports.dispatch({ content, isGroup: false, messageId: "19" }, ctx))?.text).toContain("42");
+    const start = sent.length;
+    for (let i = 0; i < 2; i++)
+      expect(await reports.dispatch({ content, isGroup: false, messageId: "19" }, ctx)).toEqual({ handled: true });
+    expect(sent).toHaveLength(start + 1);
+    expect(sent.at(-1)?.[2]).toContain("42");
   } finally {
     server.closeAllConnections();
     server.close();
   }
+});
+test("latest visitor spans retention unless the owner explicitly limits dates", async () => {
+  const { answer } = await import("./queries");
+  const profile = "f".repeat(32);
+  const read: import("./queries").Read = async (q) => {
+    if (q.from === q.to) return { rows: [] };
+    expect(Date.parse(q.to) - Date.parse(q.from)).toBe(30 * 86400000);
+    return q.report === "profiles"
+      ? { rows: [{ profile }] }
+      : { rows: [{ profile, at: 1, question: "yesterday-marker" }] };
+  };
+  const question = "Что спрашивал последний посетитель?";
+  expect((await answer(question, read)).text).toContain("yesterday-marker");
+  expect((await answer(question + " сегодня", read)).text).not.toContain("yesterday-marker");
+});
+test("GitHub conversion follows the displayed active time ranking", async () => {
+  const { answer } = await import("./queries");
+  const a = { path: "/projects/1", name: "Alpha", views: 7, meanMs: 30, github: 1, visitors: 5 };
+  const b = { path: "/projects/2", name: "Beta", views: 5, meanMs: 3000, github: 3, visitors: 4 };
+  const read = async () => ({ ranking: [a, b], observed: { pages: [a, b] } });
+  const first = await answer("На каком проекте задерживаются дольше?", read);
+  expect(first.text.indexOf("Beta")).toBeLessThan(first.text.indexOf("Alpha"));
+  expect((await answer("Сколько из них перешли на GitHub?", read, first.next)).text).toContain("3 из 4");
 });
