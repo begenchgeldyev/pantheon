@@ -160,10 +160,12 @@ export class OwnerReports {
       raw.sender_chat
     )
       return sanitized(placeholder + "denied");
-    if (typeof raw.text !== "string" || !accepts(raw.text, mine ? this.prior : undefined))
-      return { update_id: input.update_id, message } as T;
-    if (!mine || !owner || raw.from.is_bot) return sanitized(placeholder + "denied");
     const update = input.update_id;
+    // A follow-up may no longer match intent by the time Telegram retries it.
+    const previous = ctx.accountId === this.account && typeof update === "number" ? this.recent.get(update) : undefined;
+    if (!previous && (typeof raw.text !== "string" || !accepts(raw.text, mine ? this.prior : undefined)))
+      return { update_id: input.update_id, message } as T;
+    if (!mine || !owner || raw.from.is_bot || typeof raw.text !== "string") return sanitized(placeholder + "denied");
     if (
       typeof update !== "number" ||
       !Number.isSafeInteger(update) ||
@@ -172,7 +174,6 @@ export class OwnerReports {
       Math.abs(now - raw.date * 1000) > 120000
     )
       return sanitized(placeholder + "denied");
-    const previous = this.recent.get(update);
     if (previous) {
       const request = this.pending.get(previous.key);
       if (

@@ -310,3 +310,39 @@ test("GitHub conversion follows the displayed active time ranking", async () => 
   expect(first.text.indexOf("Beta")).toBeLessThan(first.text.indexOf("Alpha"));
   expect((await answer("Сколько из них перешли на GitHub?", read, first.next)).text).toContain("3 из 4");
 });
+
+test("private retries never fall through to ordinary text once follow-up context expires", async () => {
+  const original = Date.now;
+  let clock = original();
+  Date.now = () => clock;
+  try {
+    const reports = new OwnerReports(
+      () => owner,
+      async () => ({ visitors: 1 }),
+      "default",
+      sendPrivate,
+    );
+    const first = reports.ingress(update("Сколько было посетителей?", 81), ctx);
+    await reports.dispatch({ isGroup: false, content: first.message.text, messageId: "81" }, ctx);
+    clock += 899000;
+    const follow = update("А вчера?", 82);
+    const pending = reports.ingress(follow, ctx).message.text;
+    expect(pending).toStartWith("portfolio-request-");
+    clock += 2000;
+    expect(reports.ingress(follow, ctx).message.text).toBe(pending);
+    reports.admitted(82, pending);
+    expect(reports.ingress(follow, ctx).message.text).toEndWith("denied");
+    clock += 30000;
+    expect(reports.ingress(follow, ctx).message.text).toEndWith("denied");
+  } finally {
+    Date.now = original;
+  }
+});
+test("timeline labels time ending at midnight by the start of the sample", async () => {
+  const { answer } = await import("./queries");
+  const profile = "f".repeat(32);
+  const result = await answer("Покажи профиль " + profile + " за 2026-12-13", async () => ({
+    rows: [{ kind: "time", profile, at: Date.parse("2026-12-13T17:00:00Z"), ms: 10000, path: "/" }],
+  }));
+  expect(result.text).toContain("23:59:50");
+});

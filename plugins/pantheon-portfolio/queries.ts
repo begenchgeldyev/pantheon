@@ -248,7 +248,9 @@ export async function answer(question: string, read: Read, prior?: Context) {
       const r = await read({ report: "timeline", from, to, profile, page });
       lines.push("Профиль " + profile);
       for (const e of r.rows ?? []) {
-        const time = new Date(e.at ?? 0).toLocaleString("ru-RU", { timeZone: "Asia/Tomsk" });
+        const time = new Date((e.at ?? 0) - (e.kind === "time" ? (e.ms ?? 0) : 0)).toLocaleString("ru-RU", {
+          timeZone: "Asia/Tomsk",
+        });
         if (e.kind === "turn") lines.push(`${time} · ${e.outcome}\n> ${e.question}\n${e.answer ?? ""}`);
         else
           lines.push(
