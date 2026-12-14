@@ -1,7 +1,7 @@
 #!/bin/bash
 # Passive production-file copy only. All destinations must be explicit.
 set -euo pipefail
-usage() { echo 'usage: install-pantheon-helpers server|laptop ABS_BIN_DIR ABS_USER_UNIT_DIR | plugin ABS_PACKAGE_DIR' >&2; exit 2; }
+usage() { echo 'usage: install-pantheon-helpers server|laptop|portfolio-monitor ABS_BIN_DIR ABS_USER_UNIT_DIR | plugin|portfolio-plugin ABS_PACKAGE_DIR' >&2; exit 2; }
 [ "$#" -ge 2 ] || usage
 MODE="$1"; DEST="$2"; UNITS="${3:-}"
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -20,6 +20,16 @@ case "$MODE" in
     EXEC=(bin/pantheon-state laptop/seneca-standup)
     MODULES=(__init__.py state.py)
     UNIT_FILES=(laptop/seneca-standup.service laptop/seneca-standup.timer)
+    ;;
+  portfolio-monitor)
+    [ "$#" -eq 3 ] && [ -n "$UNITS" ] || usage
+    MODULES=(__init__.py state.py native.py portfolio.py)
+    UNIT_FILES=(server/pantheon-portfolio.service)
+    ;;
+  portfolio-plugin)
+    [ "$#" -eq 2 ] || usage
+    DATA=(plugins/pantheon-portfolio/index.ts plugins/pantheon-portfolio/queries.ts
+          plugins/pantheon-portfolio/package.json plugins/pantheon-portfolio/openclaw.plugin.json)
     ;;
   plugin)
     [ "$#" -eq 2 ] || usage

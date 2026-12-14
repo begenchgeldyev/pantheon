@@ -18,6 +18,8 @@ with tempfile.TemporaryDirectory(prefix='pantheon-install-', dir=os.environ.get(
              'server/pantheon-check.service', 'server/pantheon-check.timer']
     files += ['bin/remind-impl/'+n for n in ['remind', 'remind-in', 'remind-cron', 'remind-list', 'remind-rm', 'remind-lib']]
     files += ['plugins/pantheon-message-guard/'+n for n in ['index.ts', 'validator.ts', 'package.json', 'openclaw.plugin.json', 'README.md']]
+    files += ['bin/pantheon_ops/portfolio.py', 'server/pantheon-portfolio.service']
+    files += ['plugins/pantheon-portfolio/'+n for n in ['index.ts','queries.ts','package.json','openclaw.plugin.json']]
     for name in files:
         dest = source/name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -101,6 +103,13 @@ print(json.dumps(value))
     install('plugin', plugin)
     assert sorted(p.name for p in plugin.iterdir()) == ['README.md','index.ts','openclaw.plugin.json','package.json','validator.ts']
     assert all(stat.S_IMODE(p.stat().st_mode) == 0o644 for p in plugin.iterdir())
+    ops, ops_units = root/'portfolio-bin', root/'portfolio-units'
+    install('portfolio-monitor', ops, ops_units)
+    assert sorted(p.name for p in (ops/'pantheon_ops').iterdir()) == ['__init__.py','native.py','portfolio.py','state.py']
+    assert [p.name for p in ops_units.iterdir()] == ['pantheon-portfolio.service']
+    private_plugin = root/'portfolio-plugin'
+    install('portfolio-plugin', private_plugin)
+    assert sorted(p.name for p in private_plugin.iterdir()) == ['index.ts','openclaw.plugin.json','package.json','queries.ts']
     assert not native_log.exists(), 'implicit activation/native command'
     assert not list(root.rglob('__pycache__')), 'unexpected runtime artifacts'
 print('OK: passive server/laptop/plugin packaging; installed imports; no activation')
