@@ -121,6 +121,14 @@ _Avoid_: filter, sanitizer, middleware, proxy
 A stable copy of required private state and its matching private manifest, prepared before encryption. It is not a copy of files being written on a running instance.
 _Avoid_: live copy, credential store
 
+## Portfolio
+
+**Visitor profile** — site activity linked by a confirmed first-party browser cookie. Two devices can produce two profiles for one person.
+
+**Browsing period** — successive activity in a profile with fewer than 30 minutes between observations.
+
+**Portfolio monitor** — the independent service checking the website and consuming sanitized Terminal outcomes. It uses the System Agent sender. It has no visitor analytics credential.
+
 ## Naming hazards
 
 - `main` is the agent id of Hermes, not the git branch. Say which one you mean.

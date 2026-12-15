@@ -46,6 +46,7 @@ deployment_checks() {
   run passive-install bash bin/install-pantheon-helpers.test.sh || failed=1
   run reminders bash bin/remind.test.sh || failed=1
   run message-guard bun test plugins/pantheon-message-guard || failed=1
+  run portfolio-plugin bun test plugins/pantheon-portfolio || failed=1
   run shell-syntax syntax_checks || failed=1
   run git-diff git diff --check || failed=1
   return "$failed"
