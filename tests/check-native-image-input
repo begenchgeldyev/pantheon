@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf 'Usage: %s [regression|safety] [--patched] [--image sha256:<local-image-id>]\n' "$0" >&2
+  exit 2
+}
+
+mode=regression
+case "${1:-}" in
+  regression|safety) mode=$1; shift ;;
+esac
+image=sha256:9865e970fd97fc01a19fe199f26c44f2a70162d1591645483f10430e35e0deda
+if [[ ${1:-} == --patched ]]; then
+  patched=(--patched)
+  shift
+else
+  patched=()
+fi
+if [[ ${1:-} == --image ]]; then
+  [[ ${2:-} =~ ^sha256:[0-9a-f]{64}$ ]] || usage
+  image=$2
+  shift 2
+fi
+(( $# == 0 )) || usage
+
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+docker_run=(docker --host unix:///var/run/docker.sock run --rm --pull=never --network=none
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges)
+package=/opt/pantheon/runtime/node/lib/node_modules/openclaw
+test_mounts=()
+if (( ${#patched[@]} )); then
+  if [[ ! -f $repo/deploy/native_images.py || ! -f $repo/deploy/native-images.mjs ]]; then
+    printf 'Patched runs require deploy/native_images.py and deploy/native-images.mjs\n' >&2
+    exit 2
+  fi
+  if [[ -z ${TMPDIR:-} && -d /tmp/opencode ]]; then
+    stage=$(mktemp -d /tmp/opencode/pantheon-native-image-package.XXXXXXXX)
+  else
+    stage=$(mktemp -d -t pantheon-native-image-package.XXXXXXXX)
+  fi
+  trap 'rm -rf -- "$stage"' EXIT
+  patch_files=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo/deploy" python3 -c \
+    'from native_images import PATCHES, HELPER; print(HELPER, *PATCHES, sep="\n")')
+  mapfile -t patch_files <<< "$patch_files"
+  helper=${patch_files[0]}
+  chunks=("${patch_files[@]:1}")
+  "${docker_run[@]}" --entrypoint /usr/bin/tar "$image" -C "$package" -cf - package.json "${chunks[@]/#/dist/}" \
+    | tar -xf - --no-same-owner -C "$stage"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo/deploy" python3 -c \
+    'from pathlib import Path; from sys import argv; from native_images import patch_openclaw; patch_openclaw(Path(argv[1]))' "$stage"
+  test_mounts=(
+    --mount "type=bind,source=$stage/package.json,target=$package/package.json,readonly"
+    --mount "type=bind,source=$repo/tests/native-image-rpc.mjs,target=/native-image-rpc.mjs,readonly"
+  )
+  for chunk in "${chunks[@]}" "$helper"; do
+    test_mounts+=(--mount "type=bind,source=$stage/dist/$chunk,target=$package/dist/$chunk,readonly")
+  done
+fi
+"${docker_run[@]}" \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --workdir /tmp \
+  --mount "type=bind,source=$repo/tests/native-image-input.mjs,target=/native-image-input.mjs,readonly" \
+  --mount "type=bind,source=$repo/deploy/releases.json,target=/releases.json,readonly" \
+  "${test_mounts[@]}" \
+  --entrypoint /usr/bin/env \
+  "$image" \
+  -i PATH=/opt/pantheon/runtime/node/bin:/usr/bin:/bin \
+  /opt/pantheon/runtime/node/bin/node /native-image-input.mjs "$mode" "${patched[@]}"

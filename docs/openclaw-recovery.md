@@ -8,6 +8,8 @@ Use a dedicated Ubuntu 24.04 x86-64 host with systemd, Python 3.12, `curl`, `res
 
 From a clean checkout, stage in a new absolute directory with an existing parent. npm needs registry access to resolve and install dependencies. The three release archives are checksum-pinned; the npm transitive tree is not lockfile-pinned. Keep the staged bundle securely if exact dependency replay is required.
 
+Stage the pinned upstream OpenClaw package with the reviewed [native image patch](adr/0009-native-image-input.md). If the expected pristine chunks do not match, stop rather than publish the bundle. Staging does not enable vision or change model settings. Retain the previous whole reviewed bundle and matching settings; do not patch an installed runtime in place.
+
 ```bash
 artifacts=$(mktemp -d)
 bundle="$artifacts/runtime"

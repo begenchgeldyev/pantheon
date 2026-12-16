@@ -24,6 +24,8 @@ bin/pantheon_ops/**
 !deploy/
 deploy/**
 !deploy/runtime.py
+!deploy/native_images.py
+!deploy/native-images.mjs
 !deploy/releases.json
 !deploy/container/
 deploy/container/**

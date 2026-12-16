@@ -230,40 +230,86 @@ class ContainerPrepareTest(unittest.TestCase):
 
 
 class GatewayOnlyRuntimeTest(unittest.TestCase):
-    def test_gateway_only_never_reads_or_stages_proxy(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        artifacts = root / "artifacts"
-        artifacts.mkdir()
-        node = artifacts / "node.tar"
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.artifacts = self.root / "artifacts"
+        self.artifacts.mkdir()
+        node = self.artifacts / "node.tar"
         with tarfile.open(node, "w") as archive:
             package = tarfile.TarInfo("node-v1.2.3-linux-x64")
             package.type = tarfile.DIRTYPE
             archive.addfile(package)
-        openclaw = artifacts / "openclaw.tgz"
+        openclaw = self.artifacts / "openclaw.tgz"
         openclaw.write_bytes(b"mock package")
-        pins = {
+        self.pins = {
             name: {"version": "1.2.3", "file": artifact.name,
                    "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
             for name, artifact in (("node", node), ("openclaw", openclaw))
         }
-        pins["proxy"] = {"file": "absent.tar.gz", "sha256": "0" * 64}
-        pin_file = root / "releases.json"
-        pin_file.write_text(json.dumps(pins))
-        bundle = root / "bundle"
+        self.pins["proxy"] = {"file": "absent.tar.gz", "sha256": "0" * 64}
+        self.pin_file = self.root / "releases.json"
+        self.pin_file.write_text(json.dumps(self.pins))
+        self.bundle = self.root / "bundle"
+        self.version = self.pins["openclaw"]["version"]
+        self.redirect_package = None
+        self.enterContext(patch.object(runtime, "PINS_FILE", self.pin_file))
+        self.enterContext(patch.object(runtime.os, "geteuid", return_value=1000))
+        self.install = self.enterContext(patch.object(runtime.subprocess, "run", side_effect=self.pretend_npm_install))
 
-        def pretend_npm_install(args, **kwargs):
-            prefix = args[args.index("--prefix") + 1]
-            package = prefix / "lib/node_modules/openclaw/package.json"
-            package.parent.mkdir(parents=True)
-            package.write_text('{"version":"1.2.3"}')
+    def pretend_npm_install(self, args, **kwargs):
+        prefix = args[args.index("--prefix") + 1]
+        self.staged_package = prefix / "lib/node_modules/openclaw"
+        self.staged_package.parent.mkdir(parents=True)
+        if self.redirect_package is not None:
+            self.staged_package.symlink_to(self.redirect_package, target_is_directory=True)
+            return
+        self.staged_package.mkdir()
+        (self.staged_package / "package.json").write_text(json.dumps({"version": self.version}))
 
-        with (patch.object(runtime, "PINS_FILE", pin_file), patch.object(runtime.os, "geteuid", return_value=1000),
-              patch.object(runtime.subprocess, "run", side_effect=pretend_npm_install) as install):
-            runtime.stage(artifacts, bundle, gateway_only=True)
-            install.assert_called_once()
+    def test_gateway_only_patches_staged_package_and_does_not_stage_proxy(self):
+        def patch_staged(package):
+            self.assertEqual(package, self.staged_package)
+            self.assertFalse(self.bundle.exists())
+            (package / "patched").touch()
+
+        with patch.object(runtime, "patch_openclaw", side_effect=patch_staged) as patch_openclaw:
+            runtime.stage(self.artifacts, self.bundle, gateway_only=True)
             with self.assertRaises(FileNotFoundError):
-                runtime.stage(artifacts, root / "default-bundle")
-        self.assertEqual({entry.name for entry in bundle.iterdir()}, {"node", "releases.json"})
-        self.assertEqual(json.loads((bundle / "releases.json").read_text()),
-                         {name: pins[name] for name in ("node", "openclaw")})
-        self.assertEqual(json.loads(pin_file.read_text()), pins)
+                runtime.stage(self.artifacts, self.root / "default-bundle")
+        self.install.assert_called_once()
+        patch_openclaw.assert_called_once_with(self.staged_package)
+        self.assertTrue((self.bundle / "node/lib/node_modules/openclaw/patched").is_file())
+        self.assertEqual({entry.name for entry in self.bundle.iterdir()}, {"node", "releases.json"})
+        self.assertEqual(json.loads((self.bundle / "releases.json").read_text()),
+                         {name: self.pins[name] for name in ("node", "openclaw")})
+        self.assertEqual(json.loads(self.pin_file.read_text()), self.pins)
+
+    def test_patch_failure_discards_unpublished_bundle(self):
+        def fail_after_partial_patch(package):
+            (package / "partially-patched").touch()
+            raise ValueError("pristine OpenClaw chunk mismatch")
+
+        with patch.object(runtime, "patch_openclaw", side_effect=fail_after_partial_patch):
+            with self.assertRaisesRegex(ValueError, "pristine OpenClaw chunk mismatch"):
+                runtime.stage(self.artifacts, self.bundle, gateway_only=True)
+        self.assertEqual(set(self.root.iterdir()), {self.artifacts, self.pin_file})
+
+    def test_version_mismatch_is_rejected_before_patch(self):
+        self.version = "0.0.0"
+        with patch.object(runtime, "patch_openclaw") as patch_openclaw:
+            with self.assertRaisesRegex(ValueError, "version does not match"):
+                runtime.stage(self.artifacts, self.bundle, gateway_only=True)
+        patch_openclaw.assert_not_called()
+        self.assertFalse(self.bundle.exists())
+
+    def test_redirected_package_is_not_patched(self):
+        self.redirect_package = self.root / "other-openclaw"
+        self.redirect_package.mkdir()
+        package_json = self.redirect_package / "package.json"
+        package_json.write_text(json.dumps({"version": self.version}))
+        with patch.object(runtime, "patch_openclaw") as patch_openclaw:
+            with self.assertRaisesRegex(ValueError, "must resolve to its staged path"):
+                runtime.stage(self.artifacts, self.bundle, gateway_only=True)
+        patch_openclaw.assert_not_called()
+        self.assertEqual(set(self.redirect_package.iterdir()), {package_json})
+        self.assertFalse(self.bundle.exists())

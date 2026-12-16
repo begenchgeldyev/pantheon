@@ -12,6 +12,11 @@ import subprocess
 import tarfile
 import tempfile
 
+if __package__:
+    from .native_images import patch_openclaw
+else:
+    from native_images import patch_openclaw
+
 
 PINS_FILE = Path(__file__).with_name("releases.json")
 
@@ -52,7 +57,7 @@ def stage(artifacts: Path, destination: Path, *, gateway_only: bool = False) -> 
     if gateway_only:
         pins = {name: pins[name] for name in ("node", "openclaw")}
     with tempfile.TemporaryDirectory(prefix=".pantheon-build-", dir=destination.parent) as temp:
-        root = Path(temp)
+        root = Path(temp).resolve()
         for item in pins.values():
             copy = root / item["file"]
             shutil.copyfile(artifacts / item["file"], copy)
@@ -83,9 +88,12 @@ def stage(artifacts: Path, destination: Path, *, gateway_only: bool = False) -> 
              "--no-audit", "--no-fund", root / pins["openclaw"]["file"]],
             cwd=root, env=npm_env, check=True,
         )
-        package = node / "lib/node_modules/openclaw/package.json"
-        if json.loads(package.read_text())["version"] != pins["openclaw"]["version"]:
+        package = node / "lib/node_modules/openclaw"
+        if package.resolve() != package:
+            raise ValueError("OpenClaw package must resolve to its staged path")
+        if json.loads((package / "package.json").read_text())["version"] != pins["openclaw"]["version"]:
             raise ValueError("installed OpenClaw version does not match the pin")
+        patch_openclaw(package)
         if gateway_only:
             (bundle / "releases.json").write_text(json.dumps(pins, indent=2) + "\n")
         else:
