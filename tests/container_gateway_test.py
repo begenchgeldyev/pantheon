@@ -36,6 +36,9 @@ class ContainerDefinitionTest(unittest.TestCase):
             self.assertTrue((ROOT / path).is_file(), path)
         self.assertTrue(dockerfile.startswith("FROM ubuntu:24.04 AS base\n"))
         runtime = dockerfile.split("FROM base AS runtime\n")[1].split("FROM base AS helpers\n")[0]
+        runtime_sources = {part for line in runtime.splitlines() if line.startswith("COPY ")
+                           for part in line.split()[1:-1]}
+        self.assertTrue({"deploy/native_images.py", "deploy/native-images.mjs"} <= runtime_sources)
         self.assertIn("install -d -o 1000 -g 1000 -m 0700 /build /build/artifacts", runtime)
         self.assertIn("USER 1000:1000\nRUN --mount=type=bind,from=artifacts,target=/incoming", runtime)
         self.assertIn("for package in node openclaw; do", runtime)

@@ -162,9 +162,22 @@ parked templates. The `message` tool (`group:messaging`) is allowed for the acti
 ## Hand-off protocol
 
 1. Every owner message reaches Zeus. He answers general matters himself.
-2. For Hermes (`main`: personal dates/reminders) or Seneca (`seneca`: Synecta work), he calls `sessions_send {sessionKey: "agent:<god>:main", message: <the owner's words verbatim, plus "File: <path>" lines>, timeoutSeconds: 0}`. After a non-error submission he ends with exactly `NO_REPLY`; this does not prove processing or delivery. Errors/uncertain outcomes get a truthful normal reply, not silent success or a blind resend. Parked crafts stay with Zeus within his tools; explicit requests for parked gods get an explanation that they are unavailable.
+2. For Hermes (`main`: personal dates/reminders) or Seneca (`seneca`: Synecta work), Zeus submits the owner's words verbatim with `sessions_send` to `agent:<id>:main` and `timeoutSeconds: 0`. After a non-error submission he ends with exactly `NO_REPLY`; this does not prove processing or delivery. Errors/uncertain outcomes get a truthful normal reply, not silent success or a blind resend. Parked crafts stay with Zeus within his tools; explicit requests for parked gods get an explanation that they are unavailable.
 3. The specialist sees `[Inter-session message] sourceSession=agent:zeus:main sourceTool=sessions_send isUser=false`, answers with minimal `message {action: "send", channel: "telegram", target: "<OWNER_TG_ID>", message: …}` and ends with exactly `NO_REPLY` after a non-error send. Repair named fields on deterministic validation errors before another call; never retry unchanged invalid arguments. Other failed/uncertain sends get an honest error report, not a delivery claim or unconditional retry.
-4. Word between active specialists (formerly `tell`) is a one-hop `sessions_send` carrying an explicitly requested fact. The receiver files it, acknowledges to the owner in one line with the same explicit Telegram route, and follows the same success/error branches. No handoffs to parked gods.
+4. Word between active specialists (formerly `tell`) is a one-hop `sessions_send` carrying an explicitly requested fact. The receiver files it, acknowledges to the owner in one line with the same explicit Telegram route, and follows the same success/error branches. No hand-offs to parked gods.
+
+For each supplied non-image attachment, append `File: <path>` on its own
+line after the owner's words. Do not pass photos this way. In the staged runtime
+([ADR 0009](docs/adr/0009-native-image-input.md)), an authorized `sessions_send`
+as above lets the runtime forward validated photos from the current Telegram
+owner turn in order on the existing `agent` RPC, separately from the verbatim
+caption. No paths or IDs come from the model, and text cannot attach an image.
+If there's no caption and intent is unclear, ask what the owner wants; never
+send a blank tool message or invent a caption. If a needed photo is unusable,
+ask for the needed information in text before acting. Staging does not enable
+vision. Activation requires the
+[rollout checks](docs/superpowers/plans/2026-12-16-native-image-input.md#acceptance-and-rollout),
+separate reconciliation of Hermes's private instructions, and rollout approval.
 
 Action-specific arguments omit unrelated optional defaults: a poll uses at most
 one duration unit; a location uses valid coordinates without unrelated text/media;
@@ -562,9 +575,12 @@ journalctl --user -u openclaw-gateway -f
   Workspace memory files are unaffected.
 - `/hermes`, `/athena`, `/gods` and `/auto` are gone: just tell Zeus what you want.
 - A specialist's answer costs two model turns (Zeus + the god).
-- Uploaded files stay in OpenClaw's media store (`~/.openclaw/media/inbound/`);
-  Zeus passes their path. An agent with `fs.workspaceOnly` (Seneca in the setup
-  policy above) cannot read files outside its workspace.
+- OpenClaw stores uploads in `~/.openclaw/media/inbound/`. `fs.workspaceOnly`
+  alone does not isolate native image input. In the pinned checks,
+  the native loader could attach images from the managed inbound store even
+  for Seneca; a path to Zeus's staged workspace copy did not attach an image.
+  The stock loader does not restrict loading to current attachments;
+  see the [offline checks](docs/superpowers/plans/2026-12-16-native-image-input.md#repeatable-offline-checks).
 - OpenClaw does not echo a voice note's transcript back to the chat.
 
 ## Rollback

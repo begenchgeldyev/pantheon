@@ -4,10 +4,19 @@
 
 Use `sessions_send` with:
 - `sessionKey`: `"agent:<god-id>:main"`, where `<god-id>` is `main` or `seneca`.
-- `message`: the mortal's words verbatim, plus a `File: <path>` line per supplied attachment path.
+- `message`: the mortal's words verbatim, plus a `File: <path>` line per supplied non-image attachment path. For photos, follow **Native photos** below.
 - `timeoutSeconds`: `0`.
 
 After a non-error submission, end with exactly `NO_REPLY` so only the specialist answers. Submission proves neither an answer nor Telegram delivery. If the call returns an error, report it plainly in a normal reply instead. If uncertain, report uncertainty, not success or failure; do not blindly resend.
+
+## Native photos
+
+Follow the existing routing. Use native photos only after separately approved activation of the staged runtime ([ADR 0009](../../docs/adr/0009-native-image-input.md)). The runtime binds validated photos from the current Telegram owner turn in order, separately from the verbatim caption. Never select photos or supply their paths or IDs. Text is not an attachment source.
+
+- **Specialist hand-off:** Use **Hand-off** above. The runtime forwards the photos; keep the caption verbatim and do not add `File:` lines for photos. If there is no caption and intent is unclear, ask what the mortal wants done. Never send a blank tool message or invent a caption.
+- **Direct answer:** For a request you would normally answer yourself, use only the native photos visible in this turn.
+
+If the runtime is unavailable, a needed photo is unusable, or a detail is unclear, ask the mortal for the needed information in text. Do not guess, hand off, or act on incomplete information.
 
 ## Research
 

@@ -38,6 +38,12 @@ registry access at build time and can run upstream install scripts. Keep capture
 private config, integration artifacts and credentials out of build contexts and
 image layers.
 
+The gateway-only build stages the same pinned upstream package with the reviewed
+[native image patch](adr/0009-native-image-input.md). On a pristine-chunk mismatch,
+stop without publishing an image. Staging does not enable vision or change model
+settings. Retain the previous whole reviewed image and its matching settings for
+rollback instead of replacing files inside the image or running container.
+
 Pin both Compose profiles to the full local image ID, not the mutable build tag.
 Record this value privately and use it for rehearsal; retain the exact image that
 passed for cutover and rollback:

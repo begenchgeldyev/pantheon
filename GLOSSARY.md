@@ -30,7 +30,7 @@ A config entry that maps one channel peer to one `agentId`. It is not admission:
 _Avoid_: route, allowlist entry, connection
 
 **Hand-off**:
-Zeus sending the owner's verbatim words to a specialist through `sessions_send` into `agent:<id>:main`. Word between two specialists is the same one-hop call, not a second kind of hand-off.
+Zeus passing the owner's exact words to a specialist, with any current photos as structured attachments and other attached files as references. An explicitly requested fact passed directly between specialists is also a hand-off.
 _Avoid_: delegation, transfer, tell
 
 **`NO_REPLY`**:

@@ -1,0 +1,425 @@
+from hashlib import sha256
+import json
+from pathlib import Path
+from stat import S_ISDIR, S_ISREG
+
+
+VERSION = "2026.10.10"
+HELPER = "pantheon-native-images.mjs"
+
+
+def _import(names: str) -> tuple[str, str]:
+    return "import ", f'import {{ {names} }} from "./{HELPER}";\nimport '
+
+
+PATCHES = {
+    "images-BCeXIEbB.mjs": (
+        "a11ded4f540bacbc2dcbbffc553aa8e7c84558e150c914512477193253ef3eed",
+        (
+            "\tconst attachmentRefs = slots.flatMap((slot) => slot.kind === \"offloaded\" && slot.factIndex !== void 0 ? refsByFact.get(slot.factIndex) ?? [] : []);\n"
+            "\tconst attachmentKeys = new Set(attachmentRefs.map((ref) => refDedupeKey(ref, ref.workspaceDir ?? params.workspaceDir)));\n"
+            "\tconst attachmentRawKeys = new Set(attachmentRefs.flatMap((ref) => ref.aliases.flatMap((alias) => rawAliasDedupeKey(alias) ?? [])));\n"
+            "\tconst promptRefs = detectImageReferences(params.prompt).filter((ref) => !attachmentRawKeys.has(rawAliasDedupeKey(ref.raw) ?? \"\") && !attachmentKeys.has(refDedupeKey(ref, params.workspaceDir)));\n",
+            "",
+        ),
+        (
+            "\t}] : []), ...promptRefs];",
+            "\t}] : [])];",
+        ),
+        (
+            "\tfor (const ref of promptRefs) {\n"
+            "\t\tconst image = await loadRef(ref);\n"
+            "\t\tif (image) promptImages.push({\n"
+            "\t\t\timage,\n"
+            "\t\t\tfactIndex: null\n"
+            "\t\t});\n"
+            "\t}\n",
+            "",
+        ),
+    ),
+    "transport-status-DiKPKDxR.mjs": (
+        "faa78657b1e89faac919c08562675c096f0f76e2a838402a43200dbce506d79a",
+        (
+            "\t\t\t\tallMedia: nativeMedia ? [media ? {\n",
+            "\t\t\t\tallMedia: nativeMedia ? [media ? {\n"
+            "\t\t\t\t\tsourceMessageId: String(msg.message_id),\n",
+        ),
+        (
+            "\t\t\t\t\tkind: nativeMedia.kind,\n\t\t\t\t\tunavailable\n",
+            "\t\t\t\t\tsourceMessageId: String(msg.message_id),\n"
+            "\t\t\t\t\tkind: nativeMedia.kind,\n\t\t\t\t\tunavailable\n",
+        ),
+        (
+            "\t\t\t\t\t...finalIngressMessageId != null ? { messageIdOverride: String(finalIngressMessageId) } : {},",
+            "\t\t\t\t\tpantheonAlbumMessages: entry.messages.map(({ msg }) => msg),\n"
+            "\t\t\t\t\t...finalIngressMessageId != null ? { messageIdOverride: String(finalIngressMessageId) } : {},",
+        ),
+    ),
+    "bot-message-B569oFnK.mjs": (
+        "6ee0f386b91d8845f95e10416fc94b4255441a25f5c9208154e6fca8166c1e7e",
+        _import("collectTelegramPhotos, telegramPhotoInput"),
+        (
+            "\t\tkind: media.kind,\n\t\ttranscribed: index !== void 0",
+            "\t\tkind: media.kind,\n"
+            "\t\t...media.sourceMessageId ? { messageId: media.sourceMessageId } : {},\n"
+            "\t\ttranscribed: index !== void 0",
+        ),
+        (
+            "\tconst pinnedMainDmOwner = !isGroup ?",
+            "\tconst photos = route.agentId === \"zeus\" && collectTelegramPhotos({ message: msg, album: options?.pantheonAlbumMessages, buffered: bufferedMessages, media: currentMediaFacts });\n"
+            "\tif (photos) ctxPayload[telegramPhotoInput] = { ...photos, messageId, senderId, accountId: route.accountId, mediaCount: currentMediaFacts.length };\n"
+            "\tconst pinnedMainDmOwner = !isGroup ?",
+        ),
+    ),
+    "get-reply-C3txuFH6.mjs": (
+        "930d293dd09d7d917599279ed21df7f491a1acc44559eb3f12fe7bde1a54de95",
+        _import("bindTelegramPhotoTurn, telegramPhotoInput, telegramPhotoTranscriptProvenance"),
+        (
+            "\tconst userTurnInput = userTurnTranscriptText !== void 0 || userTurnMediaForPersistence.length > 0 ? {",
+            "\tconst photoInput = agentId === \"zeus\" && !isHeartbeat && !isRoomEvent && messageProvider === \"telegram\" &&\n"
+            "\t\t(!inputProvenance || inputProvenance.kind === \"external_user\") ? ctx[telegramPhotoInput] : void 0;\n"
+            "\tconst userTurnInput = photoInput || userTurnTranscriptText !== void 0 || userTurnMediaForPersistence.length > 0 ? {",
+        ),
+        (
+            "\t\t...inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
+            "\t\t...photoInput ? { provenance: telegramPhotoTranscriptProvenance(inputProvenance) } : inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
+        ),
+        (
+            "\tconst followupRun = {\n\t\tprompt: queuedBody,",
+            "\tconst liveOwner = getCommandOwnerAuthority(sessionCtx);\n"
+            "\tconst pantheonPhotoTurn = photoInput ? bindTelegramPhotoTurn(photoInput, {\n"
+            "\t\tmedia: userTurnMediaForPersistence.slice(0, ctxMediaForPersistence.length),\n"
+            "\t\tcurrentTurnImages,\n"
+            "\t\trecorder: opts?.userTurnTranscriptRecorder ? void 0 : userTurnTranscriptRecorder,\n"
+            "\t\tsourceMessageId, messageId: photoInput.messageId,\n"
+            "\t\tisOwnerCurrent: () => !isHeartbeat && !isRoomEvent && messageProvider === \"telegram\" && replyRoute.chatType === \"direct\" &&\n"
+            "\t\t\t(!inputProvenance || inputProvenance.kind === \"external_user\") && command.senderIsOwner === true &&\n"
+            "\t\t\tBoolean(photoInput.senderId) && ctx.SenderIsBot === false && photoInput.senderId === sessionCtx.SenderId && photoInput.accountId === replyRoute.accountId &&\n"
+            "\t\t\t(liveOwner?.isCurrent() ?? isConfiguredCommandOwner(readRuntimeConfig(), { channel: \"telegram\", accountId: photoInput.accountId, senderId: photoInput.senderId }))\n"
+            "\t}) : void 0;\n"
+            "\tconst followupRun = {\n"
+            "\t\t...pantheonPhotoTurn ? { pantheonPhotoTurn, disableCollectBatching: true } : {},\n"
+            "\t\tprompt: queuedBody,",
+        ),
+    ),
+    "agent-runner-run-3xhrTB12.mjs": (
+        "5344d4c454b85aea9255f33a267df9100a23c4aa8a6a68cdd9e457025972534c",
+        (
+            "\t\t\t\t...buildFallbackCandidateTurnParams(params),\n\t\t\t\tcontextWindow:",
+            "\t\t\t\t...buildFallbackCandidateTurnParams(params),\n"
+            "\t\t\t\tpantheonPhotoTurn: turn.followupRun.pantheonPhotoTurn,\n\t\t\t\tcontextWindow:",
+        ),
+        (
+            "\tconst effectiveShouldSteer = !isHeartbeat && !resetTriggered && shouldSteer;\n"
+            "\tconst effectiveShouldFollowup = !resetTriggered && shouldFollowup;",
+            "\tconst effectiveShouldSteer = !followupRun.pantheonPhotoTurn && !isHeartbeat && !resetTriggered && shouldSteer;\n"
+            "\tconst effectiveShouldFollowup = !resetTriggered && (shouldFollowup || Boolean(followupRun.pantheonPhotoTurn));",
+        ),
+        (
+            "if (!sessionKey || opts?.isHeartbeat || params.resetTriggered || opts?.messageInjectionDisposition",
+            "if (followupRun.pantheonPhotoTurn || !sessionKey || opts?.isHeartbeat || params.resetTriggered || opts?.messageInjectionDisposition",
+        ),
+    ),
+    "drain-DDt6hWoF.mjs": (
+        "3f3b0c5f5795e929ddaa31a4f793b2d9324a402625bf453c85561f0225c5104e",
+        _import("unavailablePhotoNotice"),
+        (
+            "\t\toperatorAuthority: source.operatorAuthority,\n\t\tpersonalBootstrapEligible:",
+            "\t\toperatorAuthority: source.operatorAuthority,\n"
+            "\t\t...source.pantheonPhotoTurn ? { pantheonPhotoTurn: source.pantheonPhotoTurn, disableCollectBatching: true } : {},\n"
+            "\t\tpersonalBootstrapEligible:",
+        ),
+        (
+            "async function runSyntheticOverflowSummary(params) {\n",
+            "async function runSyntheticOverflowSummary(params) {\n"
+            "\tconst photos = params.sources.flatMap((source) => source.pantheonPhotoTurn ?? []);\n"
+            "\tif (photos.length) params = {\n"
+            "\t\t...params,\n"
+            "\t\tprompt: `${unavailablePhotoNotice}\\n\\n${params.prompt}`\n"
+            "\t};\n",
+        ),
+        (
+            "\t\tprompt: params.prompt,\n\t\tsourceTurnId: runtimeMetadata.sourceTurnId,",
+            "\t\tprompt: params.prompt,\n"
+            "\t\t...photos.length ? { pantheonPhotoTurn: { captions: photos.flatMap((photo) => photo.captions), factIndexes: [] }, disableTools: true } : {},\n"
+            "\t\tsourceTurnId: runtimeMetadata.sourceTurnId,",
+        ),
+        (
+            "\t\tdisableTools: runtimeMetadata.disableTools,\n\t\tqueuedFollowupReplyDisposition:",
+            "\t\tdisableTools: photos.length ? true : runtimeMetadata.disableTools,\n\t\tqueuedFollowupReplyDisposition:",
+        ),
+    ),
+    "embedded-agent-BgECZgbU.mjs": (
+        "cdbef6f9013548d66f1786e842406528cc0196dda9c28faa41ae596abdc2f402",
+        (
+            "\t\t\tcurrentInboundContext: params.currentInboundContext,",
+            "\t\t\tcurrentInboundContext: params.currentInboundContext,\n"
+            "\t\t\tpantheonPhotoTurn: params.pantheonPhotoTurn,",
+        ),
+    ),
+    "builtin-openclaw-4RNo5CR8.mjs": (
+        "908ca851d3c7346cc91e1f24a35ba330f84f26e28c1f500cb231dd2b07b888b0",
+        _import("createNativePhotoHandoff, isNativePhotoProvenance, isPhotoRequiredProvenance, unavailablePhotoNotice"),
+        (
+            "\tlet params = input;\n\tconst runAbortController = new AbortController();",
+            "\tconst runAbortController = new AbortController();\n"
+            "\tconst photoHandoff = input.pantheonPhotoTurn ? createNativePhotoHandoff(input.pantheonPhotoTurn, runAbortController.signal) : void 0;\n"
+            "\tlet params = photoHandoff ? { ...input, pantheonPhotoHandoff: photoHandoff } : input;",
+        ),
+        (
+            "\t\t\tconst codingToolOptions = {\n",
+            "\t\t\tconst codingToolOptions = {\n"
+            "\t\t\t\tpantheonNativePhotoHandoff: attempt.pantheonPhotoHandoff?.read,\n",
+        ),
+        (
+            "\t\t\tsetLeasedSteering: (lease) => {\n\t\t\t\tleasedSteering = lease;",
+            "\t\t\tsetLeasedSteering: (lease) => {\n\t\t\t\tif (lease) attempt.pantheonPhotoHandoff?.invalidate();\n\t\t\t\tleasedSteering = lease;",
+        ),
+        (
+            "\t\tconst reserveTokens = settingsManager.getCompactionReserveTokens();\n\t\tconst terminal = projectAgentRunAttemptTerminal(input.state.terminal);",
+            "\t\tattempt.pantheonPhotoHandoff?.capture(imageResult, attempt.skipPreparedUserTurnMessage ? void 0 : attempt.userTurnTranscriptRecorder);\n"
+            "\t\tif (!skipPromptSubmission && isNativePhotoProvenance(attempt.inputProvenance)) {\n"
+            "\t\t\tconst recorded = await attempt.userTurnTranscriptRecorder?.resolveMessage();\n"
+            "\t\t\tconst photoIndexes = (recorded ? readPersistedMediaFacts(recorded) ?? [] : []).flatMap((fact, index) => isImageMediaFact(fact) ? [index] : []);\n"
+            "\t\t\tif (!photoIndexes.length || imageResult.failedMediaCount > 0 || imageResult.images.length !== photoIndexes.length ||\n"
+            "\t\t\t\tphotoIndexes.some((index) => !imageResult.imageFactIndexes.includes(index))) throw new Error(unavailablePhotoNotice);\n"
+            "\t\t} else if (!skipPromptSubmission && isPhotoRequiredProvenance(preparedUserTurnMessage?.provenance) && !attempt.pantheonPhotoHandoff) throw new Error(unavailablePhotoNotice);\n"
+            "\t\tconst photoPrompt = attempt.pantheonPhotoHandoff?.projectPrompt(promptContext.promptForModel);\n"
+            "\t\tconst reserveTokens = settingsManager.getCompactionReserveTokens();\n\t\tconst terminal = projectAgentRunAttemptTerminal(input.state.terminal);",
+        ),
+        (
+            "\t\t\tmodelPrompt: promptContext.promptForModel,",
+            "\t\t\tmodelPrompt: photoPrompt ?? promptContext.promptForModel,\n"
+            "\t\t\tpreferModelPrompt: photoPrompt !== void 0,\n"
+            "\t\t\tphotoUnavailable: attempt.pantheonPhotoHandoff?.photoUnavailable,",
+        ),
+        (
+            'if (!canInjectMessage()) throw new Error("active session is finalizing");\n\t\tactiveQueueAdmissions++;',
+            'if (!canInjectMessage()) throw new Error("active session is finalizing");\n'
+            "\t\tattempt.pantheonPhotoHandoff?.invalidate();\n\t\tactiveQueueAdmissions++;",
+        ),
+        (
+            "\t\tconst resolveCleanupReason = () => {",
+            "\t\tphotoHandoff?.invalidate();\n\t\tconst resolveCleanupReason = () => {",
+        ),
+    ),
+    "attempt-system-prompt-prepare-BFRZxKas.mjs": (
+        "07c7c64b6a38383174267e4d2029b4574c4278dcace36931d53b9729e4b6ca58",
+        _import("unavailablePhotoNotice"),
+        (
+            "\tif (params.modelPrompt?.trim() && params.text === params.transcriptPrompt) return params.modelPrompt;",
+            "\tif (params.modelPrompt?.trim() && (params.preferModelPrompt || params.text === params.transcriptPrompt)) return params.modelPrompt;",
+        ),
+        (
+            "\t\t\t\tlet text = frozen ?? (firstText === void 0 ? void 0 : resolveModelPromptText({",
+            "\t\t\t\tif (params.photoUnavailable && frozen !== void 0) throw new Error(unavailablePhotoNotice);\n"
+            "\t\t\t\tlet text = frozen ?? (firstText === void 0 && !params.preferModelPrompt ? void 0 : resolveModelPromptText({",
+        ),
+        (
+            "\t\tmodelPrompt: input.modelPrompt,\n\t\tprependContext: input.prependContext,",
+            "\t\tmodelPrompt: input.modelPrompt,\n\t\tpreferModelPrompt: input.preferModelPrompt,\n"
+            "\t\tphotoUnavailable: input.photoUnavailable,\n\t\tprependContext: input.prependContext,",
+        ),
+    ),
+    "sessions-spawn-tool-COq67gBu.mjs": (
+        "c8f3c08ae3b57dd073a2334ac28afbbafe20abc437d1a2ae1a96e0f371ec772b",
+        _import("photoCaptionStart, photoDispatchMessage, photoTargetAgent"),
+        (
+            "\t\t\tconst message = readSessionsSendMessage(params);\n\t\t\tconst mode = readSessionsSendMode(params);",
+            "\t\t\tlet photo;\n"
+            "\t\t\ttry {\n\t\t\t\tphoto = opts?.pantheonNativePhotoHandoff?.();\n"
+            "\t\t\t} catch (error) {\n\t\t\t\treturn sendFailure(\"forbidden\", formatErrorMessage(error));\n\t\t\t}\n"
+            "\t\t\tconst message = photo ? photo.message : readSessionsSendMessage(params);\n"
+            "\t\t\tconst mode = photo ? \"followup\" : readSessionsSendMode(params);\n"
+            "\t\t\tconst photoAgent = photo && photoTargetAgent(params.sessionKey);\n"
+            "\t\t\tif (photo && (!photoAgent || params.timeoutSeconds !== 0 || params.mode !== void 0 && params.mode !== \"followup\" || params.label !== void 0 || params.agentId !== void 0 || params.watch === true || opts.senderIsOwner !== true || opts.agentChannel !== \"telegram\" || opts.agentSessionKey !== \"agent:zeus:main\")) return sendFailure(\"forbidden\", \"Photo hand-offs require the Telegram owner, an exact specialist session key, and timeoutSeconds: 0 in followup mode.\");",
+        ),
+        (
+            "\t\t\tconst requesterSessionEntry = requesterSession.store[requesterSession.canonicalKey];",
+            "\t\t\tif (photo && (resolvedKey !== params.sessionKey || visibleSession.key !== params.sessionKey || targetAgentId !== photoAgent || requesterAgentId !== \"zeus\" || requesterSessionKey !== \"agent:zeus:main\")) return sendFailure(\"forbidden\", \"Could not verify the exact photo hand-off endpoints.\");\n"
+            "\t\t\tconst requesterSessionEntry = requesterSession.store[requesterSession.canonicalKey];",
+        ),
+        (
+            '\t\t\t\t\t\tsourceTool: "sessions_send",\n\t\t\t\t\t\t...requesterIsSubagent',
+            '\t\t\t\t\t\tsourceTool: "sessions_send",\n'
+            '\t\t\t\t\t\t...photo ? { sourcePromptPrefix: photoCaptionStart } : {},\n'
+            '\t\t\t\t\t\t...requesterIsSubagent',
+        ),
+        (
+            "\t\t\t\t\tlet dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);",
+            "\t\t\t\t\tlet dispatchMessage = photo ? photoDispatchMessage(photo, inputProvenance) : annotateInterSessionPromptText(message, inputProvenance);",
+        ),
+        (
+            "\t\t\t\t\tif (!targetAcpMeta && targetSessionEntry?.status === \"interrupted\"",
+            "\t\t\t\t\tif (photo && (requesterIsSubagent || targetAcpMeta || targetSession.canonicalKey !== params.sessionKey || targetSession.agentId !== photoAgent || isSubagentSessionFromEntry(targetSession.canonicalKey, targetSessionEntry, targetAcpMeta))) return sendFailure(\"forbidden\", \"The photo hand-off target is not an exact native specialist session.\");\n"
+            "\t\t\t\t\tif (!targetAcpMeta && targetSessionEntry?.status === \"interrupted\"",
+        ),
+        (
+            "\t\t\t\t\t\t\tassertSourceCurrent: opts?.assertSourceCurrent,\n"
+            "\t\t\t\t\t\t\tassertAccessCurrent: access.assertCurrent,",
+            "\t\t\t\t\t\t\tassertSourceCurrent: photo ? () => {\n"
+            "\t\t\t\t\t\t\t\tphoto.assertCurrent();\n"
+            "\t\t\t\t\t\t\t\topts?.assertSourceCurrent?.();\n"
+            "\t\t\t\t\t\t\t} : opts?.assertSourceCurrent,\n"
+            "\t\t\t\t\t\t\tassertAccessCurrent: access.assertCurrent,",
+        ),
+        (
+            "\t\t\t\t\t\t\t\treturn targetEndpoint();\n\t\t\t\t\t\t\t} : void 0",
+            "\t\t\t\t\t\t\t\tif (photo && (targetAcpMeta || isSubagentSessionFromEntry(targetSession.canonicalKey, targetSessionEntry, targetAcpMeta))) throw new Error(\"The photo hand-off target is no longer native.\");\n"
+            "\t\t\t\t\t\t\t\treturn targetEndpoint();\n\t\t\t\t\t\t\t} : void 0",
+        ),
+        (
+            "\t\t\t\t\t\t\tmessage: dispatchMessage,\n\t\t\t\t\t\t\tagentId: targetAgentId,",
+            "\t\t\t\t\t\t\tmessage: dispatchMessage,\n"
+            "\t\t\t\t\t\t\t...photo ? { attachments: photo.attachments } : {},\n"
+            "\t\t\t\t\t\t\tagentId: targetAgentId,",
+        ),
+        (
+            "\tconst active = await trySessionsSendActiveRunDelivery(params, options.ownChild);",
+            "\tconst active = params.sendParams.attachments ? {} : await trySessionsSendActiveRunDelivery(params, options.ownChild);",
+        ),
+    ),
+    "agent-turn-service-BFCTTTQP.mjs": (
+        "659a96a51f46afb102c5e94bc202280a0ebfd1c9910b2829c6e5bb84011277a3",
+        _import("hasCompletePhotoPersistence, isNativePhotoDispatch, isNativePhotoProvenance, unavailablePhotoNotice"),
+        (
+            "\tif (params.normalizedAttachments.length > 0) {\n\t\tparams.assertAdmissionCurrent?.();",
+            "\tconst photoRequired = isNativePhotoProvenance(params.inputProvenance);\n"
+            "\tif (photoRequired && (!isNativePhotoDispatch(content.message, params.inputProvenance) || !supportsInlineImages ||\n"
+            "\t\t!params.normalizedAttachments.length || params.normalizedAttachments.length !== params.request.attachments?.length)) {\n"
+            "\t\tparams.respond(false, void 0, errorShape(ErrorCodes.INVALID_REQUEST, unavailablePhotoNotice));\n"
+            "\t\treturn;\n\t}\n"
+            "\tif (params.normalizedAttachments.length > 0) {\n\t\tparams.assertAdmissionCurrent?.();",
+        ),
+        (
+            "\t\t\tcontent.message = content.message.trim();",
+            "\t\t\tif (photoRequired && content.imageOrder.length !== params.normalizedAttachments.length) {\n"
+            "\t\t\t\tawait discardPreparedInboundMedia(content.offloadedRefs, params.context.logGateway);\n"
+            "\t\t\t\tthrow new Error(unavailablePhotoNotice);\n"
+            "\t\t\t}\n"
+            "\t\t\tcontent.message = content.message.trim();",
+        ),
+        (
+            "\t\tif (params.resolvedSessionKey && !params.suppressVisibleSessionEffects && !suppressPromptPersistence) {",
+            "\t\tconst photoRequired = isNativePhotoProvenance(params.inputProvenance);\n"
+            "\t\tif (photoRequired && (!params.resolvedSessionKey || params.suppressVisibleSessionEffects || suppressPromptPersistence)) throw new Error(unavailablePhotoNotice);\n"
+            "\t\tif (params.resolvedSessionKey && !params.suppressVisibleSessionEffects && !suppressPromptPersistence) {",
+        ),
+        (
+            '\t\t\tcreatedMediaIds = persistedMedia.entries.filter((entry) => entry.imageKind === "inline").map((entry) => entry.id);',
+            '\t\t\tcreatedMediaIds = persistedMedia.entries.filter((entry) => entry.imageKind === "inline").map((entry) => entry.id);\n'
+            "\t\t\tif (photoRequired && !hasCompletePhotoPersistence(persistedMedia, params.request.attachments.length)) throw new Error(unavailablePhotoNotice);",
+        ),
+    ),
+    "main-session-recovery-checkpoint-CBR10hoj.mjs": (
+        "b50919c65eac8530d53db3fad7a4ac76a0a46a9275ee4ebffb75a74d920e27c5",
+        _import("isPhotoRequiredProvenance"),
+        (
+            "function selectMainSessionRecoveryCheckpoint(visit) {\n\tlet replaySafe = false;",
+            "function selectMainSessionRecoveryCheckpoint(visit, sourceRunId) {\n"
+            "\tlet latestPhotoRequired = false;\n"
+            "\tlet sourcePhotoRequired;\n"
+            "\tlet replaySafe = false;",
+        ),
+        (
+            "\t\t\tconst provenance = normalizeInputProvenance(asOptionalRecord(message)?.provenance);\n"
+            "\t\t\tif (!isMainSessionRestartRecoveryInputProvenance(provenance)) {",
+            "\t\t\tconst record = asOptionalRecord(message);\n"
+            "\t\t\tconst provenance = normalizeInputProvenance(record?.provenance);\n"
+            "\t\t\tif (!isMainSessionRestartRecoveryInputProvenance(provenance)) {\n"
+            "\t\t\t\tconst photoRequired = isPhotoRequiredProvenance(provenance);\n"
+            "\t\t\t\tconst inputId = record?.idempotencyKey;\n"
+            "\t\t\t\tif (sourceRunId && (inputId === sourceRunId || inputId === `${sourceRunId}:user`)) sourcePhotoRequired = photoRequired;\n"
+            "\t\t\t\tif (!inputId?.endsWith?.(\":late-media\")) latestPhotoRequired = photoRequired;",
+        ),
+        (
+            "\t\treplaySafe,\n\t\tsource\n",
+            "\t\treplaySafe,\n\t\tsource,\n\t\tphotoRequired: sourcePhotoRequired ?? latestPhotoRequired\n",
+        ),
+    ),
+    "session-transcript-summary-DzHZunuW.mjs": (
+        "e2e533de40dee98d497206c36761506d6a9c419e6a196971b5bff663d3b0ac15",
+        (
+            "\t\t\tcheckpoint: selectMainSessionRecoveryCheckpoint(visit)",
+            "\t\t\tcheckpoint: selectMainSessionRecoveryCheckpoint(visit, query.sourceRunId)",
+        ),
+    ),
+    "main-session-restart-recovery-Bw1dcc1z.mjs": (
+        "90f60f3988792ebaf350db7fada6ec21ca213bc2a35da7d77272c97c3663e64f",
+        (
+            'async function readMainSessionRecoveryCheckpoint(scope) {\n\tconst { checkpoint } = await readSessionTranscriptSummaryAsync(scope, { kind: "recovery-checkpoint" });',
+            'async function readMainSessionRecoveryCheckpoint(scope, sourceRunId) {\n\tconst { checkpoint } = await readSessionTranscriptSummaryAsync(scope, { kind: "recovery-checkpoint", sourceRunId });',
+        ),
+        (
+            "\t\t\tlet replaySafeCheckpoint;\n\t\t\tlet source;",
+            "\t\t\tlet replaySafeCheckpoint;\n\t\t\tlet source;\n\t\t\tlet photoRequired;",
+        ),
+        (
+            "\t\t\t\tconst checkpoint = await readMainSessionRecoveryCheckpoint(transcriptScope);\n\t\t\t\tsource = checkpoint.source;",
+            "\t\t\t\tconst checkpoint = await readMainSessionRecoveryCheckpoint(transcriptScope, expectedRecoverySourceRunId ?? readInterruptedRunId(entry));\n"
+            "\t\t\t\tphotoRequired = checkpoint.photoRequired;\n"
+            "\t\t\t\tsource = checkpoint.source;",
+        ),
+        (
+            '\t\t\tif (!harnessCompletion && entry.restartRecoverySourceIngress === "internal" && expectedRecoverySourceRunId?.startsWith("announce:requester-settle:")) try {',
+            "\t\t\tif (photoRequired) {\n"
+            "\t\t\t\tconst settlement = await finishDelegatedRestartRecovery({\n"
+            "\t\t\t\t\t...target,\n"
+            "\t\t\t\t\tcfg: params.cfg,\n"
+            "\t\t\t\t\tentry,\n"
+            "\t\t\t\t\tgatewayRuntime: params.gatewayRuntime,\n"
+            "\t\t\t\t\tobservation: recoveryView.observation,\n"
+            '\t\t\t\t\treason: "the original Telegram photo binding was lost; resend the photos to Zeus"\n'
+            "\t\t\t\t});\n"
+            '\t\t\t\tif (settlement === "settled" || settlement === "tombstoned") {\n'
+            "\t\t\t\t\tparams.handledSessionKeys.add(resumeDedupeKey);\n"
+            '\t\t\t\t\tdecision = { decision: "settled", reason: "photo_binding_unavailable", nextOwner: "none" };\n'
+            "\t\t\t\t\tresult.settled++;\n"
+            '\t\t\t\t} else if (settlement === "notice_failed") result.failed++;\n'
+            '\t\t\t\telse skip("state_changed");\n'
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            '\t\t\tif (!harnessCompletion && entry.restartRecoverySourceIngress === "internal" && expectedRecoverySourceRunId?.startsWith("announce:requester-settle:")) try {',
+        ),
+    ),
+}
+
+
+def _read_pristine_file(path: Path) -> bytes:
+    metadata = path.lstat()
+    if not S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise ValueError(f"Native image patch requires a regular file with one hard link: {path}")
+    return path.read_bytes()
+
+
+def patch_openclaw(package: Path) -> None:
+    dist = package / "dist"
+    for directory in (package, dist):
+        if not S_ISDIR(directory.lstat().st_mode):
+            raise ValueError(f"Native image patch requires a real directory: {directory}")
+    version = json.loads(_read_pristine_file(package / "package.json")).get("version")
+    if version != VERSION:
+        raise ValueError(f"Native image patch requires OpenClaw {VERSION}; found {version!r}")
+    helper = dist / HELPER
+    staged = {}
+    for name, (digest, *replacements) in PATCHES.items():
+        path = dist / name
+        data = _read_pristine_file(path)
+        if sha256(data).hexdigest() != digest:
+            raise ValueError(f"Native image patch rejected non-pristine OpenClaw chunk: {name}")
+        pristine = text = data.decode("utf-8")
+        for anchor, replacement in replacements:
+            if anchor == "import ":
+                anchor = pristine.partition("\n")[0] + "\n"
+                if not anchor.startswith("import "):
+                    raise ValueError(f"Native image import anchor drifted in {name}")
+                replacement = replacement.removesuffix("import ") + anchor
+            if pristine.count(anchor) != 1 or text.count(anchor) != 1:
+                raise ValueError(f"Native image anchor is not unique in {name}: {anchor!r}")
+            text = text.replace(anchor, replacement, 1)
+        staged[path] = text.encode("utf-8")
+    helper_source = Path(__file__).with_name("native-images.mjs").read_bytes()
+    with helper.open("xb") as stream:
+        stream.write(helper_source)
+    for path, data in staged.items():
+        path.write_bytes(data)
