@@ -1,0 +1,132 @@
+# Owner dialogue: staged packages and operator guide
+
+This is a stage-only change. The runtime patch, calendar helper and Telegram
+plugin have separate prerequisites. The calendar workflow requires a manual
+Hermes integration. Keep the existing binding to Zeus and direct specialist replies.
+
+## Stage and verify
+
+Use a private build directory and fresh absolute destinations:
+
+```bash
+stage=$(mktemp -d)
+bash bin/install-pantheon-helpers dialogue "$stage/bin"
+bash bin/install-pantheon-helpers dialogue-plugin "$stage/pantheon-dialogue"
+```
+
+`bin/check-fixtures` includes the calendar, passive install and Bun plugin tests.
+For the separate offline replay, first build a disposable bundle as described in
+[OpenClaw recovery](openclaw-recovery.md#1-stage-a-fresh-host). `--gateway-only`
+also works. Building requires npm; run the replay disconnected, with an empty
+home, no gateway, credentials or channels. Never point it at an installed service.
+
+```bash
+HOME="$stage" PANTHEON_FIXTURE_PACKAGE="$bundle/node/lib/node_modules/openclaw" \
+  "$bundle/node/bin/node" --test tests/dialogue-runtime.mjs
+```
+
+The replay calls the pinned SDK decisions on synthetic turns. Pristine
+2026.10.10 requests another answer after accepted calls; the staged build
+honors explicit `NO_REPLY` after a matching single `sessions_send` or Telegram
+`message` send, including `dispatch_action` with `id` and `args`. Acknowledgment
+does not establish processing or delivery. Ordinary text, errors and missing
+evidence retain upstream handling. On upgrade, recheck the SDK chunk, result
+shapes, the [photo boundary](adr/0009-native-image-input.md) and the replay.
+Unreadable photos call for missing details in text. No caption-only action,
+path selection or new vision provider is required.
+
+## Hermes calendar integration
+
+For a separately approved rollout, manually render the Zeus routing and photo
+guidance and the following procedure into the appropriate operator-maintained
+workspaces. Never copy templates over them. Give only Hermes access to the
+reviewed `pantheon-calendar` executable. Keep the existing `pantheon-plan`
+helper for categories, labels and color verification. The companion records
+intent and checks timed events; it has no calendar credentials or API client.
+
+Invoke `pantheon-calendar --state-dir /absolute/private/calendar` with one JSON
+object on stdin. Use a persistent directory owned by the operator account, mode
+0700, under a protected parent. The SQLite file contains event details and
+receipt history. Keep it private across restarts. Use the trusted owner ID,
+actual calendar ID, stable original Telegram request ID and a unique stable
+item ID per change. Never derive identity from titles or invent a new request
+ID to retry. Check these values against the active conversation and calendar.
+
+1. Read the exact current event and check conflicts first. For a recurring
+   occurrence supply its actual `id`, `recurringEventId` and `scope:"occurrence"`.
+   Ask one question for ambiguous events, series changes or unclear scope.
+   Report conflicts with times and options. Use `ask:true` for proposals that
+   require confirmation. For example, each line below is a separate input:
+
+   ```json
+   {"action":"prepare","owner":"123","calendar":"primary","request":"m42","item":"a","operation":"update","event":{"id":"ev1","start":"2026-12-19T15:00:00+07:00","end":"2026-12-19T16:00:00+07:00"},"change":"move","minutes":30,"ask":true}
+   {"action":"context","owner":"123","calendar":"primary"}
+   {"action":"followup","owner":"123","calendar":"primary","request":"m42","item":"a","change":"shorten","minutes":30,"correction":true}
+   {"action":"confirm","owner":"123","calendar":"primary","request":"m42","item":"a","revision":1}
+   ```
+
+   The correction proposes 15:00–15:30 from the original interval. Recheck
+   conflicts and ask for approval of the revised proposal before `confirm`.
+   Use the revision actually shown to the owner (initially 0). Never map an old
+   reply to a newer revision. `context` is for a short unqualified reply; use
+   the original request/item if explicit. On `ask`, ambiguity, cancellation,
+   changed remote state or expiry (15 idle minutes), stop and clarify.
+
+2. Only a **fresh** `status:"ready"` permits one write using `fields`. `proposal`,
+   `target`, `lookup` and `followup` previews are never write permission. The
+   helper persists `unknown` before returning `ready`. Map `eventId` to the
+   API target and ISO times into the provider's `dateTime` fields. Preserve
+   unrelated fields. Updates also accept explicit `start` and `end`. For
+   `operation:"delete"` supply the current event. For `operation:"create"` use
+   `start`, `end`, `summary` and include the returned private `pantheonRequest`
+   marker in the new event. Preserve existing private properties. Use explicit
+   UTC offsets; output is Asia/Tomsk. Moves preserve duration. For «потом» use
+   `followup` with `change:"after"` and the duration in minutes on a verified
+   item. Use a fresh `prepare` for a new owner instruction based on a preview.
+
+3. Check each outcome separately, using the provider response or an authoritative
+   read-back on the same calendar. Verify labels separately via `pantheon-plan`.
+
+   ```json
+   {"action":"status","owner":"123","calendar":"primary","request":"m42","item":"a"}
+   {"action":"resolve","owner":"123","calendar":"primary","request":"m42","item":"a","event":{"id":"ev1","start":{"dateTime":"2026-12-19T15:00:00+07:00"},"end":{"dateTime":"2026-12-19T15:30:00+07:00"}}}
+   ```
+
+   For creates, require exactly one match by marker, with returned ID, summary,
+   times and private properties. Deletions require the matching cancelled event.
+   Pass `rejected:true` only for authoritative rejection. On a timeout, lost
+   hand-off, nonzero exit, missing marker, multiple matches or incomplete data,
+   report uncertainty. Use `status` and its `lookup` for read-only reconciliation;
+   never replay the write. Report verified, failed and unknown items separately.
+
+## Telegram shortcuts
+
+For later activation, review the plugin package, the account allowlist and the
+existing owner DM binding. The plugin needs `plugins.entries.pantheon-dialogue`
+with `config.account` set to the exact Telegram account ID and
+`hooks.allowConversationAccess: true` for the tool-free Zeus fork. Check the
+gateway's plugin execution permissions and that `before_dispatch` runs on this
+route. The numeric `~/bin/remind-impl/owner-chat` must be a private regular file
+owned by the gateway user. Keep a single active instance for this DM.
+
+- `Лимиты` or `/limits` runs the operator's fixed `~/bin/ai-limits` with no
+  arguments. Verify its Russian report format and `LIMITS_TZ=Asia/Tomsk`.
+  A 15-second timeout, malformed output or an unavailable helper produces a
+  short notice. Mixed requests follow normal routing.
+- `Собирай заметки` starts a draft. Send text or individual uncaptioned voice
+  notes with Telegram preflight transcription configured. Use separate text
+  messages for `Готово` and `Отмена`. A single tool-free session fork summarizes
+  up to 100 fragments / 16,000 serialized characters. If summary generation
+  fails, retry `Готово`. The plugin stores drafts only in memory; cancellation,
+  restart and 30 idle minutes discard them. Normal channel retention still applies.
+
+## Release and rollback
+
+Before a separately approved rollout, retain the previous complete runtime,
+configuration, plugin set, helper versions and manual guidance. Verify the
+disconnected replay, isolated account checks, voice transcription shape and
+calendar API marker support first. On regressions restore the previous plugin
+configuration and packages, helper permissions and workspace guidance. Restore
+the previous whole runtime and matching settings together, never individual
+chunks. Retain the newest calendar database for reconciliation; do not rewind
+unknown writes. Gateway restarts discard unfinished note drafts.

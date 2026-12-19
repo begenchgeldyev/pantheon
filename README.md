@@ -32,6 +32,9 @@ Git pushes never deploy.
 
 The optional [portfolio monitor and Zeus reports](docs/portfolio.md) have separate passive packages and activation checks.
 
+See [Owner dialogue](docs/dialogue.md) for staged reply recovery, calendar follow-ups,
+`Лимиты`, opt-in note collection, photo fallback and rollback.
+
 ## History
 
 Until October 2026 this repository was also a Bun service (grammY bot) in front
