@@ -14,14 +14,15 @@ function turn(name, wrapped, target = 'main') {
   const id = `openclaw:core:${name}`;
   const toolName = wrapped ? 'dispatch_action' : name;
   const call = { type: 'toolCall', id: 'one', name: toolName, arguments: wrapped ? { id, args } : args };
-  const receipt = handoff ? { status: 'accepted', runId: 'fixture' } : { ok: true, messageId: '42', chatId: '123' };
+  const receipt = handoff ? { status: 'accepted', runId: 'fixture', sessionKey: target === 'main' ? 'main' : args.sessionKey }
+    : { ok: true, messageId: '42', chatId: '123' };
   const details = wrapped ? { tool: { name, id }, result: { content: [{ type: 'text', text: JSON.stringify(receipt) }] } } : receipt;
   const result = { role: 'toolResult', toolCallId: 'one', toolName, details, isError: false };
   const final = { role: 'assistant', content: [{ type: 'text', text: 'NO_REPLY' }], stopReason: 'stop' };
   const batch = { role: 'assistant', content: [call], stopReason: 'toolUse' };
   const attempt = {
     messagesSnapshot: [{ role: 'user', content: 'fixture' }, batch, result, final], currentAttemptAssistant: final,
-    toolMetas: [{ toolCallId: 'one', toolName }], terminal: { kind: 'completed' },
+    toolMetas: [{ toolCallId: 'one', toolName }], terminal: { kind: 'ok' },
     itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 }, replayMetadata: { hadPotentialSideEffects: true },
   };
   return { params: { attempt, payloadCount: 0, executionContract: 'strict-agentic', allowEmptyStopContinuation: true,
@@ -72,6 +73,27 @@ test('ordinary failures, missing evidence and unrelated calls keep upstream reco
   later.params.attempt.messagesSnapshot.splice(1, 0, ...turn('message', false).params.attempt.messagesSnapshot.slice(1));
   assert.equal(silent(later.params), false);
   assert.match(continuation(later.params), /completed its tool calls/);
+});
+
+test('preserve visible answers and do not infer success from contradictory receipts or interrupted turns', () => {
+  const useful = turn('message', false);
+  useful.final.content[0].text = 'Перенёс на 15:00.';
+  useful.params.payloadCount = 1;
+  assert.equal(silent(useful.params), false);
+  assert.equal(continuation(useful.params), null);
+  for (const change of [
+    ({ result }) => { result.details.status = 'timeout'; },
+    ({ result }) => { result.details.chatId = '999'; },
+    ({ params }) => { params.attempt.terminal.kind = 'timeout'; },
+    ({ params }) => { params.attempt.messagesSnapshot.shift(); },
+  ]) {
+    const f = turn('message', false);
+    change(f);
+    assert.equal(silent(f.params), false);
+  }
+  const mismatched = turn('sessions_send', false);
+  mismatched.result.details.sessionKey = 'agent:seneca:main';
+  assert.equal(silent(mismatched.params), false);
 });
 
 test('missing or unreadable photo asks for text and cannot be forwarded', async () => {

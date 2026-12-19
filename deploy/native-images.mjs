@@ -4,11 +4,13 @@ import { s as buildInterSessionPromptContext } from './input-provenance-D1LHo5Qj
 // Match only the last settled call, not another success elsewhere in the session.
 export function intentionalSilence(attempt) {
   const { currentAttemptAssistant: final, messagesSnapshot: history, itemLifecycle: lifecycle } = attempt;
-  if (final?.stopReason !== 'stop' || !Array.isArray(history) || !Array.isArray(final.content) ||
+  if (attempt.terminal?.kind !== 'ok' || final?.stopReason !== 'stop' || !Array.isArray(history) || !Array.isArray(final.content) ||
       final.content.filter(b => b.type === 'text').map(b => b.text).join('').trim() !== 'NO_REPLY' ||
       final.content.some(b => !['text', 'thinking'].includes(b.type)) || attempt.lastToolError ||
       !lifecycle?.startedCount || lifecycle.completedCount !== lifecycle.startedCount || lifecycle.activeCount) return false;
-  const messages = history.slice(history.findLastIndex(m => m.role === 'user') + 1)
+  const user = history.findLastIndex(m => m.role === 'user');
+  if (user < 0) return false;
+  const messages = history.slice(user + 1)
     .filter(m => m.role === 'assistant' || m.role === 'toolResult');
   const [batch, result, end] = messages.slice(-3);
   if (end?.role !== 'assistant' || end.stopReason !== 'stop' || !Array.isArray(end.content) ||
@@ -32,8 +34,13 @@ export function intentionalSilence(attempt) {
     try { receipt = JSON.parse(envelope.content?.[0]?.text); } catch { return false; }
   }
   if (!receipt || receipt.error || receipt.ok === false || receipt.success === false) return false;
-  if (name === 'sessions_send') return !!photoTargetAgent(args.sessionKey) && args.timeoutSeconds === 0 && receipt.status === 'accepted';
-  return name === 'message' && args.action === 'send' && args.channel === 'telegram' && receipt.ok === true &&
+  if (name === 'sessions_send') {
+    const target = photoTargetAgent(args.sessionKey);
+    return !!target && args.timeoutSeconds === 0 && receipt.status === 'accepted' &&
+      (receipt.sessionKey === undefined || receipt.sessionKey === args.sessionKey || (target === 'main' && receipt.sessionKey === 'main'));
+  }
+  return args.action === 'send' && args.channel === 'telegram' && receipt.ok === true &&
+    (receipt.status === undefined || receipt.status === 'ok') &&
     !!receipt.messageId && !!receipt.chatId && String(receipt.chatId) === String(args.target).replace(/^telegram:/, '');
 }
 

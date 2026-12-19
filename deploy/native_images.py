@@ -18,7 +18,7 @@ PATCHES = {
         _import("intentionalSilence"),
         (
             '\treturn completion.outcome === "silent" && !shouldSkipNonVisibleTurnRetry({',
-            '\treturn (completion.outcome === "silent" || assistant.silent && intentionalSilence(params.attempt)) && !shouldSkipNonVisibleTurnRetry({',
+            '\treturn (completion.outcome === "silent" || params.payloadCount === 0 && assistant.silent && intentionalSilence(params.attempt)) && !shouldSkipNonVisibleTurnRetry({',
         ),
         (
             '\treturn allToolsProvenSettled && failedToolNames.size > 0 ?',
