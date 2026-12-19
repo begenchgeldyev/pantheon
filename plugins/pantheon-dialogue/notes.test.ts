@@ -53,9 +53,29 @@ test('unavailable audio and overflow are explicit and leave earlier notes intact
   await send(start);
   await send('first');
   expect((await send('<media:audio>'))?.text).toContain('текст');
+  expect((await send('[Telegram Owner Sat 2026-12-19 10:00] Owner:', ''))?.text).toContain('текст');
   expect((await send('', transcript + 'not JSON'))?.text).toContain('текст');
   expect((await send('x'.repeat(17000)))?.text).toContain('лимит');
   expect((await send('готово'))?.text).toBe('1. Пункт');
+});
+
+test('limits inside a draft is a fragment, not a command', async () => {
+  let prompt = '';
+  const { send } = fixture(async request => { prompt = request.message; return { text: '1. Лимиты' }; });
+  await send(start);
+  expect(await send('Лимиты')).toEqual({ handled: true });
+  await send('Готово');
+  expect(prompt).toContain('["Лимиты"]');
+});
+
+test('portfolio ingress on the same account prevents promising a draft it can intercept', async () => {
+  const plugin = new Dialogue('personal', () => '123', async () => 'unused', async () => ({ text: '1. note' }), Date.now, {
+    enabled: true, config: { verifiedIsolation: true, account: 'personal' },
+  });
+  const send = (content: string, messageId: string) => plugin.dispatch({ content, isGroup: false, messageId }, ctx);
+  expect((await send(start, '1'))?.text).toContain('недоступен');
+  expect(await send('ordinary', '2')).toBeUndefined();
+  expect((await send('/limits', '3'))?.handled).toBe(true);
 });
 
 test('concurrent finish, unsafe output and summary failure do not lose the draft', async () => {

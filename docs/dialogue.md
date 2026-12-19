@@ -108,6 +108,11 @@ with `config.account` set to the exact Telegram account ID and
 gateway's plugin execution permissions and that `before_dispatch` runs on this
 route. The numeric `~/bin/remind-impl/owner-chat` must be a private regular file
 owned by the gateway user. Keep a single active instance for this DM.
+Do not combine note collection with [portfolio webhook filtering](portfolio.md)
+on the same account. That webhook can rewrite a fragment before dispatch.
+Collection refuses to start on the configured portfolio account or its additional
+accounts when `verifiedIsolation` is active. Keep portfolio isolation intact;
+use a separately reviewed unfiltered deployment for notes. Limits remain available.
 
 - `Лимиты` or `/limits` runs the operator's fixed `~/bin/ai-limits` with no
   arguments. Verify its Russian report format and `LIMITS_TZ=Asia/Tomsk`.
@@ -115,7 +120,8 @@ owned by the gateway user. Keep a single active instance for this DM.
   short notice. Mixed requests follow normal routing.
 - `Собирай заметки` starts a draft. Send text or individual uncaptioned voice
   notes with Telegram preflight transcription configured. Use separate text
-  messages for `Готово` and `Отмена`. A single tool-free session fork summarizes
+  messages for `Готово` and `Отмена`. During capture even `Лимиты` is note text.
+  A single tool-free session fork summarizes
   up to 100 fragments / 16,000 serialized characters. If summary generation
   fails, retry `Готово`. The plugin stores drafts only in memory; cancellation,
   restart and 30 idle minutes discard them. Normal channel retention still applies.

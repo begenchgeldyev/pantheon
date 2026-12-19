@@ -8,6 +8,8 @@ const audioError = 'Не удалось разобрать запись. При�
 type Draft = { parts: string[]; expires: number; busy: boolean; timer?: NodeJS.Timeout };
 
 function fragment(content: string, body?: string) {
+  // With no raw text or transcript OpenClaw falls back to the formatted Telegram envelope.
+  if (body?.trim() === '' || /^\[Telegram\s/i.test(content) && !body) return '';
   const source = body?.startsWith(voicePrefix) ? body : content;
   if (source.startsWith(voicePrefix)) {
     try {
@@ -23,7 +25,11 @@ export class Notes {
   private draft?: Draft;
   private expired = false;
 
-  constructor(private fork: Fork, private now: () => number) {}
+  constructor(private fork: Fork, private now: () => number, private filtered: boolean) {}
+
+  collecting() {
+    return this.draft !== undefined && this.draft.expires > this.now();
+  }
 
   clear() {
     clearTimeout(this.draft?.timer);
@@ -54,6 +60,7 @@ export class Notes {
       return 'Заметки удалены.';
     }
     if (command === start) {
+      if (this.filtered) return 'Сбор заметок недоступен: сообщения на этом аккаунте обрабатывает фильтр портфолио.';
       if (this.draft) return 'Уже записываю. «Готово» — список, «Отмена» — удалить.';
       this.draft = { parts: [], expires: 0, busy: false };
       this.refresh(this.draft);

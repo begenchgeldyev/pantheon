@@ -11,6 +11,14 @@ const commands = new Set(['лимиты', 'лимиьы', 'лимиы', 'kbvbns'
 type Context = { senderId?: string; sessionKey?: string; messageId?: string; accountId?: string;
   conversationId?: string; channelId?: string };
 type Message = Context & { content: string; channel?: string; isGroup?: boolean; body?: string };
+type PortfolioEntry = { enabled?: boolean; config?: Record<string, unknown> };
+
+// The portfolio webhook replaces private questions before any dispatch hook runs.
+function filtersNotes(account: string, entry?: PortfolioEntry) {
+  const config = entry?.config;
+  return entry?.enabled !== false && config?.verifiedIsolation === true &&
+    (config.account === account || (Array.isArray(config.additionalAccounts) && config.additionalAccounts.includes(account)));
+}
 
 function ownerChat() {
   const fd = openSync(homedir() + '/bin/remind-impl/owner-chat', constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -60,8 +68,8 @@ export class Dialogue {
   private currentOwner = '';
 
   constructor(private account: string, private owner: () => string, private read: () => Promise<string>,
-              fork?: Fork, now = Date.now) {
-    if (fork) this.notes = new Notes(fork, now);
+              fork?: Fork, now = Date.now, portfolio?: PortfolioEntry) {
+    if (fork) this.notes = new Notes(fork, now, filtersNotes(account, portfolio));
   }
 
   private identity() {
@@ -82,7 +90,7 @@ export class Dialogue {
     const key = owner + ':' + event.messageId;
     if (this.recent.has(key)) return { handled: true };
     const command = event.content.trim().toLowerCase();
-    const quota = commands.has(command);
+    const quota = commands.has(command) && !this.notes?.collecting();
     if (!quota && !this.notes?.accepts(command)) return;
     this.recent.add(key);
     if (this.recent.size > 512) this.recent.delete(this.recent.values().next().value!);
@@ -101,7 +109,8 @@ export default {
   register(api: OpenClawPluginApi) {
     const account = api.pluginConfig?.account;
     if (typeof account !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(account)) return;
-    const plugin = new Dialogue(account, ownerChat, limits, request => api.runtime.subagent.forkSession(request));
+    const plugin = new Dialogue(account, ownerChat, limits, request => api.runtime.subagent.forkSession(request),
+      Date.now, api.config.plugins?.entries?.['pantheon-portfolio']);
     api.on('before_dispatch', (event, ctx) => plugin.dispatch(event, ctx), { priority: 9000 });
   },
 } satisfies OpenClawPluginDefinition;
