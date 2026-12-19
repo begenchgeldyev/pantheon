@@ -22,7 +22,9 @@ export function intentionalSilence(attempt) {
   const wrapped = call.name === 'dispatch_action';
   const name = wrapped ? result.details?.tool?.name : call.name;
   const args = wrapped ? call.arguments?.args : call.arguments;
-  if (!args || (wrapped && (call.arguments.id !== `openclaw:core:${name}` || result.details.tool.id !== call.arguments.id))) return false;
+  if (!args || !['sessions_send', 'message'].includes(name)) return false;
+  if (wrapped && (result.details.tool.id !== `openclaw:core:${name}` ||
+      ![name, result.details.tool.id].includes(call.arguments.id?.trim?.()))) return false;
   const envelope = wrapped ? result.details.result : result;
   if (!envelope || envelope.isError || envelope.error) return false;
   let receipt = envelope.details;

@@ -36,6 +36,16 @@ for (const [name, wrapped, target] of [['sessions_send', true, 'main'], ['sessio
   });
 }
 
+test('wrapped tools accept unique names only with a canonical receipt', () => {
+  for (const name of ['sessions_send', 'message']) {
+    const { call, result, params } = turn(name, true);
+    call.arguments.id = name;
+    assert.equal(silent(params), true);
+    result.details.tool.id = 'some-plugin:' + name;
+    assert.equal(silent(params), false);
+  }
+});
+
 test('ordinary failures, missing evidence and unrelated calls keep upstream recovery', () => {
   for (const change of [
     ({ result }) => { result.details.status = 'timeout'; },
@@ -52,8 +62,14 @@ test('ordinary failures, missing evidence and unrelated calls keep upstream reco
   const wrong = turn('message', false);
   wrong.result.toolCallId = 'other';
   assert.equal(silent(wrong.params), false);
+  // Upstream refuses continuation for an unsettled or mismatched batch.
+  assert.equal(continuation(wrong.params), null);
   const stale = turn('sessions_send', true);
   stale.params.attempt.messagesSnapshot.splice(2, 0, { role: 'user', content: 'new request' });
   assert.equal(silent(stale.params), false);
-  assert.equal(silent(turn('read', false).params), false);
+  assert.match(continuation(stale.params), /completed its tool calls/);
+  const later = turn('read', false);
+  later.params.attempt.messagesSnapshot.splice(1, 0, ...turn('message', false).params.attempt.messagesSnapshot.slice(1));
+  assert.equal(silent(later.params), false);
+  assert.match(continuation(later.params), /completed its tool calls/);
 });
