@@ -26,6 +26,7 @@ deploy/**
 !deploy/runtime.py
 !deploy/native_images.py
 !deploy/native-images.mjs
+!deploy/agent-profiles.mjs
 !deploy/releases.json
 !deploy/container/
 deploy/container/**

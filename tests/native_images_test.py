@@ -55,6 +55,12 @@ class NativeImagePatchTest(unittest.TestCase):
             native_images.patch_openclaw(self.package)
         self.assert_not_patched()
 
+    def test_refuses_existing_profile_helper_before_creating_other_files(self):
+        (self.dist / 'pantheon-agent-profiles.mjs').write_text('existing')
+        with self.assertRaises(FileExistsError):
+            native_images.patch_openclaw(self.package)
+        self.assert_not_patched()
+
     def test_rejects_pristine_digest_drift_without_writing_earlier_chunk(self):
         drift = b"before\nchanged\n"
         self.second.write_bytes(drift)
