@@ -13,6 +13,19 @@ def _import(names: str) -> tuple[str, str]:
 
 
 PATCHES = {
+    "sdk-B0aTjN8h.mjs": (
+        "3b066c6319ff2113985e13836b99e26f1f8efe5f3972ba9b44338f7b730ca125",
+        _import("intentionalSilence"),
+        (
+            '\treturn completion.outcome === "silent" && !shouldSkipNonVisibleTurnRetry({',
+            '\treturn (completion.outcome === "silent" || params.payloadCount === 0 && assistant.silent && intentionalSilence(params.attempt)) && !shouldSkipNonVisibleTurnRetry({',
+        ),
+        (
+            '\treturn allToolsProvenSettled && failedToolNames.size > 0 ?',
+            '\tif (assistantState.silent && assistantState.nonVisibleEligibleForSilentReply && intentionalSilence(attempt)) return null;\n'
+            '\treturn allToolsProvenSettled && failedToolNames.size > 0 ?',
+        ),
+    ),
     "images-BCeXIEbB.mjs": (
         "a11ded4f540bacbc2dcbbffc553aa8e7c84558e150c914512477193253ef3eed",
         (
@@ -369,7 +382,7 @@ PATCHES = {
             "\t\t\t\t\tentry,\n"
             "\t\t\t\t\tgatewayRuntime: params.gatewayRuntime,\n"
             "\t\t\t\t\tobservation: recoveryView.observation,\n"
-            '\t\t\t\t\treason: "the original Telegram photo binding was lost; resend the photos to Zeus"\n'
+            '\t\t\t\t\treason: "the original Telegram photo binding was lost; please provide the missing details in text"\n'
             "\t\t\t\t});\n"
             '\t\t\t\tif (settlement === "settled" || settlement === "tombstoned") {\n'
             "\t\t\t\t\tparams.handledSessionKeys.add(resumeDedupeKey);\n"

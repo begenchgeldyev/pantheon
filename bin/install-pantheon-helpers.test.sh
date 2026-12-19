@@ -20,6 +20,9 @@ with tempfile.TemporaryDirectory(prefix='pantheon-install-', dir=os.environ.get(
     files += ['plugins/pantheon-message-guard/'+n for n in ['index.ts', 'validator.ts', 'package.json', 'openclaw.plugin.json', 'README.md']]
     files += ['bin/pantheon_ops/portfolio.py', 'server/pantheon-portfolio.service']
     files += ['plugins/pantheon-portfolio/'+n for n in ['index.ts','queries.ts','package.json','openclaw.plugin.json']]
+    files += ['bin/pantheon-calendar', 'bin/pantheon_ops/calendar_context.py']
+    dialogue_files = ['index.ts','notes.ts','package.json','openclaw.plugin.json']
+    files += ['plugins/pantheon-dialogue/'+n for n in dialogue_files]
     for name in files:
         dest = source/name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +113,15 @@ print(json.dumps(value))
     private_plugin = root/'portfolio-plugin'
     install('portfolio-plugin', private_plugin)
     assert sorted(p.name for p in private_plugin.iterdir()) == ['index.ts','openclaw.plugin.json','package.json','queries.ts']
+    dialogue = root/'dialogue'
+    install('dialogue', dialogue)
+    assert sorted(p.name for p in (dialogue/'pantheon_ops').iterdir()) == ['__init__.py', 'calendar_context.py']
+    result = subprocess.run([dialogue/'pantheon-calendar', '--state-dir', root/'calendar'], env=env,
+                            text=True, capture_output=True, check=True, timeout=5,
+                            input=json.dumps(dict(action='context', owner='123', calendar='primary')))
+    assert json.loads(result.stdout) == {'ask': 'target'}
+    install('dialogue-plugin', root/'dialogue-plugin')
+    assert sorted(p.name for p in (root/'dialogue-plugin').iterdir()) == sorted(dialogue_files)
     assert not native_log.exists(), 'implicit activation/native command'
     assert not list(root.rglob('__pycache__')), 'unexpected runtime artifacts'
 print('OK: passive server/laptop/plugin packaging; installed imports; no activation')
