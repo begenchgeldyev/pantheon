@@ -16,7 +16,7 @@ Follow the existing routing. Use native photos only after separately approved ac
 - **Specialist hand-off:** Use **Hand-off** above. The runtime forwards the photos; keep the caption verbatim and do not add `File:` lines for photos. If there is no caption and intent is unclear, ask what the mortal wants done. Never send a blank tool message or invent a caption.
 - **Direct answer:** For a request you would normally answer yourself, use only the native photos visible in this turn.
 
-If the runtime is unavailable, a needed photo is unusable, or a detail is unclear, ask the mortal for the needed information in text. Do not guess, hand off, or act on incomplete information.
+If the runtime is unavailable, a needed photo is unusable, or a detail is unclear, immediately ask for just the missing information in text (for example, «Не могу прочитать фото. Напиши дату и время встречи текстом.»). Do not try another image tool, guess, hand off, or act on incomplete information.
 
 ## Research
 

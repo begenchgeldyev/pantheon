@@ -382,7 +382,7 @@ PATCHES = {
             "\t\t\t\t\tentry,\n"
             "\t\t\t\t\tgatewayRuntime: params.gatewayRuntime,\n"
             "\t\t\t\t\tobservation: recoveryView.observation,\n"
-            '\t\t\t\t\treason: "the original Telegram photo binding was lost; resend the photos to Zeus"\n'
+            '\t\t\t\t\treason: "the original Telegram photo binding was lost; please provide the missing details in text"\n'
             "\t\t\t\t});\n"
             '\t\t\t\tif (settlement === "settled" || settlement === "tombstoned") {\n'
             "\t\t\t\t\tparams.handledSessionKeys.add(resumeDedupeKey);\n"

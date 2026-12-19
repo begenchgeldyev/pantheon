@@ -38,7 +38,7 @@ export function intentionalSilence(attempt) {
 }
 
 export const telegramPhotoInput = Symbol('pantheon.telegramPhotoInput');
-export const unavailablePhotoNotice = 'The current Telegram photos are unavailable or incomplete. Do not act on the caption alone; ask the user to resend the photos.';
+export const unavailablePhotoNotice = 'The current Telegram photos are unavailable or incomplete. Do not forward the request or act on the caption alone. Ask the user immediately for the missing details in text.';
 export const photoTargetAgent = (key) => {
   if (key === 'agent:main:main') return 'main';
   if (key === 'agent:seneca:main') return 'seneca';

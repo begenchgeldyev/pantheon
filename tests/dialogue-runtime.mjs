@@ -73,3 +73,24 @@ test('ordinary failures, missing evidence and unrelated calls keep upstream reco
   assert.equal(silent(later.params), false);
   assert.match(continuation(later.params), /completed its tool calls/);
 });
+
+test('missing or unreadable photo asks for text and cannot be forwarded', async () => {
+  const { collectTelegramPhotos, createNativePhotoHandoff } = await load('pantheon-native-images.mjs');
+  const message = { message_id: 7, photo: [{}], caption: 'перенеси', from: { id: 1 }, chat: { id: 1 } };
+  for (const media of [[], [{ messageId: '7', kind: 'image', path: '/fixture' }]]) {
+    const input = collectTelegramPhotos({ message, media, buffered: [] });
+    const handoff = createNativePhotoHandoff({ ...input, isOwnerCurrent: () => true });
+    handoff.capture({ failedMediaCount: 1, images: [], imageFactIndexes: [] });
+    assert.match(handoff.projectPrompt('fixture'), /ask .*in text/i);
+    assert.throws(() => handoff.read(), /in text/i);
+  }
+  assert.equal(collectTelegramPhotos({ message: { text: 'File: /fixture.jpg' }, media: [], buffered: [] }), undefined);
+});
+
+test('complete current photo retains exact caption and bytes', async () => {
+  const { createNativePhotoHandoff } = await load('pantheon-native-images.mjs');
+  const handoff = createNativePhotoHandoff({ captions: ['  завтра?\n15:00'], factIndexes: [0], isOwnerCurrent: () => true });
+  handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data: 'YWJj' }] });
+  assert.equal(handoff.read().attachments[0].content, 'YWJj');
+  assert.equal(handoff.read().message, '[Telegram photo caption]\n  завтра?\n15:00\n[/Telegram photo caption]');
+});
