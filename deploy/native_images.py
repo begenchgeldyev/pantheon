@@ -6,6 +6,8 @@ from stat import S_ISDIR, S_ISREG
 
 VERSION = "2026.10.10"
 HELPER = "pantheon-native-images.mjs"
+HELPERS = {HELPER: 'native-images.mjs', 'pantheon-agent-profiles.mjs': 'agent-profiles.mjs',
+           'pantheon-photo-context.mjs': 'photo-context.mjs'}
 
 
 def _import(names: str) -> tuple[str, str]:
@@ -13,6 +15,35 @@ def _import(names: str) -> tuple[str, str]:
 
 
 PATCHES = {
+    'primitives-Ped9kAI8.mjs': (
+        '868d0db9fa3fbebfeabc319d644043bee7170148c0b684bf59a710417da8674a',
+        ('\tsourcePromptPrefix: Type.Optional(Type.String()),',
+         '\tsourcePromptPrefix: Type.Optional(Type.String()),\n'
+         '\ttelegramInstructionId: Type.Optional(Type.String({ pattern: "^[1-9][0-9]{0,18}$" })),'),
+    ),
+    'input-provenance-D1LHo5Qj.mjs': (
+        '0a6b18ed0e20d493ee954fd2923efe728838481797a1d98021a8870447d2cf77',
+        ('\t\t"sourcePromptPrefix",', '\t\t"sourcePromptPrefix",\n\t\t"telegramInstructionId",'),
+    ),
+    "agent-scope-config-fjA2T9Gz.mjs": (
+        "c812cfc73f703de6f904a6de06216cbd5cca8c4596b69b002ff2ce37054d0e64",
+        ('import ', 'import { admissionProfile } from "./pantheon-agent-profiles.mjs";\nimport '),
+        ('\tconst entry = resolveAgentEntry(cfg, id) ?? (!hasAgentRosterProperty(cfg)',
+         '\tlet entry = resolveAgentEntry(cfg, id) ?? (!hasAgentRosterProperty(cfg)'),
+        ('\tif (!entry) return;\n\tconst agentDefaults = cfg.agents?.defaults;',
+         '\tif (!entry) return;\n\tconst profile = admissionProfile(id, cfg);\n'
+         '\tif (profile) entry = { ...entry, model: { primary: `${profile.provider}/${profile.route}`, fallbacks: [] }, thinkingDefault: profile.effort };\n'
+         '\tconst agentDefaults = cfg.agents?.defaults;'),
+    ),
+    "model-fallback-runner-XMcrtYQK.mjs": (
+        "8db474eb0837bd42d11060b54974c68936486af228000692e50a0f602e7cd047",
+        ('import ', 'import { pinRun } from "./pantheon-agent-profiles.mjs";\nimport '),
+        ('\tconst plannedCandidates = resolveModelCandidateChain({',
+         '\tparams = pinRun(params, params.cfg);\n\tconst plannedCandidates = resolveModelCandidateChain({'),
+        ('\tconst operatorModelPolicy = operatorAuthority?.modelPolicy;',
+         '\tif (params.pantheonProfile && (plannedCandidates.length !== 1 || plannedCandidates[0].provider !== params.provider || plannedCandidates[0].model !== params.model)) throw new Error("Unavailable household route");\n'
+         '\tconst operatorModelPolicy = operatorAuthority?.modelPolicy;'),
+    ),
     "sdk-B0aTjN8h.mjs": (
         "3b066c6319ff2113985e13836b99e26f1f8efe5f3972ba9b44338f7b730ca125",
         _import("intentionalSilence"),
@@ -52,6 +83,22 @@ PATCHES = {
     ),
     "transport-status-DiKPKDxR.mjs": (
         "faa78657b1e89faac919c08562675c096f0f76e2a838402a43200dbce506d79a",
+        ('\t\t\tconst callbackConversationId = buildTelegramConversationId({',
+         '''\t\t\tif (data.startsWith("ph:")) {
+                const click = globalThis[Symbol.for("pantheon.telegram.callback")];
+                if (!click || callbackMessage.chat.type !== "private" || callbackMessage.forward_origin || callbackMessage.message_thread_id ||
+                    callbackMessage.from?.id !== ctx.me.id || callback.from.is_bot || String(chatId) !== String(callback.from.id) ||
+                    !authorizationCfg.commands?.ownerAllowFrom?.includes(`telegram:${callback.from.id}`)) return;
+                const {route} = await resolveTelegramConversationRoute({cfg: authorizationCfg, accountId, chatId, isGroup, threadSpec});
+                if (route.agentId !== "zeus" || route.accountId !== accountId) return;
+                const text = await click(accountId, route.sessionKey, String(callback.from.id), String(chatId), data, String(callbackMessage.message_id));
+                if (text) {
+                    await clearRoutedCallbackButtons();
+                    await actions.replyToCallbackChat(text);
+                }
+                return;
+            }
+\t\t\tconst callbackConversationId = buildTelegramConversationId({'''),
         (
             "\t\t\t\tallMedia: nativeMedia ? [media ? {\n",
             "\t\t\t\tallMedia: nativeMedia ? [media ? {\n"
@@ -70,7 +117,29 @@ PATCHES = {
     ),
     "bot-message-B569oFnK.mjs": (
         "6ee0f386b91d8845f95e10416fc94b4255441a25f5c9208154e6fca8166c1e7e",
-        _import("collectTelegramPhotos, telegramPhotoInput"),
+        ('import ', 'import { acceptsProfiles } from "./pantheon-agent-profiles.mjs";\n'
+         'import { telegramImages, telegramPhotoInput, originalTelegramMessage } from "./pantheon-native-images.mjs";\nimport '),
+        ('\t\t...audioTranscribedMediaIndex !== void 0 ? { audioTranscribedMediaIndex } : {},',
+         '\t\t...audioTranscribedMediaIndex !== void 0 ? { audioTranscribedMediaIndex, preflightTranscript } : {},'),
+        ('\tconst ackReaction = resolveAckReaction(cfg, route.agentId, {',
+         '''\tconst original = primaryCtx.update?.message;
+    if (process.env.PANTHEON_PROFILE_FILE && original && route.agentId === "zeus" && !isGroup &&
+        !options?.bufferedMessages?.length && !options?.pantheonAlbumMessages && originalTelegramMessage(original, msg) &&
+        original.message_id === msg.message_id && cfg.commands?.ownerAllowFrom?.includes(`telegram:${original.from?.id}`)) {
+        ctxPayload[Symbol.for("pantheon.telegram.origin")] = {
+            account:route.accountId, session:route.sessionKey, message:original, transcript:bodyResult.preflightTranscript,
+            effective: state => acceptsProfiles(state, cfg),
+            send: async (text, buttons) => String((await bot.api.sendMessage(original.chat.id, text, {
+                reply_markup:{inline_keyboard:buttons.map(button=>[button])}
+            })).message_id)
+        };
+    }
+\tconst ackReaction = resolveAckReaction(cfg, route.agentId, {'''),
+        ('\tconst ctxPayload = await sessionRuntime.buildChannelInboundEventContext({',
+         '\tconst photos = route.agentId === "zeus" && telegramImages({ cfg, route, messageId, message: msg, album: options?.pantheonAlbumMessages, buffered: bufferedMessages, media: currentMediaFacts });\n'
+         '\tconst ctxPayload = await sessionRuntime.buildChannelInboundEventContext({'),
+        ('\t\t\t\tmedia: replyMediaFacts\n',
+         '\t\t\t\tmedia: photos ? replyMediaFacts.filter(fact => fact.kind !== "image" && !fact.contentType?.startsWith("image/")) : replyMediaFacts\n'),
         (
             "\t\tkind: media.kind,\n\t\ttranscribed: index !== void 0",
             "\t\tkind: media.kind,\n"
@@ -79,10 +148,15 @@ PATCHES = {
         ),
         (
             "\tconst pinnedMainDmOwner = !isGroup ?",
-            "\tconst photos = route.agentId === \"zeus\" && collectTelegramPhotos({ message: msg, album: options?.pantheonAlbumMessages, buffered: bufferedMessages, media: currentMediaFacts });\n"
             "\tif (photos) ctxPayload[telegramPhotoInput] = { ...photos, messageId, senderId, accountId: route.accountId, mediaCount: currentMediaFacts.length };\n"
             "\tconst pinnedMainDmOwner = !isGroup ?",
         ),
+    ),
+    "dispatch-from-config-iu2vUte6.mjs": (
+        "ac547ef92f065fda4a99a09286e8b917261ec2d5674b2e5a2df17d851b9b77f0",
+        ('\t\t\t\treturn hookRunner.runBeforeDispatch({',
+         '\t\t\t\treturn hookRunner.runBeforeDispatch({\n'
+         '\t\t\t\t\t[Symbol.for("pantheon.telegram.origin")]: ctx[Symbol.for("pantheon.telegram.origin")],'),
     ),
     "get-reply-C3txuFH6.mjs": (
         "930d293dd09d7d917599279ed21df7f491a1acc44559eb3f12fe7bde1a54de95",
@@ -95,7 +169,7 @@ PATCHES = {
         ),
         (
             "\t\t...inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
-            "\t\t...photoInput ? { provenance: telegramPhotoTranscriptProvenance(inputProvenance) } : inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
+            "\t\t...photoInput ? { provenance: telegramPhotoTranscriptProvenance(inputProvenance, photoInput.messageId) } : inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
         ),
         (
             "\tconst followupRun = {\n\t\tprompt: queuedBody,",
@@ -164,15 +238,27 @@ PATCHES = {
     ),
     "embedded-agent-BgECZgbU.mjs": (
         "cdbef6f9013548d66f1786e842406528cc0196dda9c28faa41ae596abdc2f402",
+        ('import ', 'import { pinRun } from "./pantheon-agent-profiles.mjs";\nimport '),
+        ('\tconst config = resolveEmbeddedRunConfig(internalParamsInput);',
+         '\tinternalParamsInput = pinRun(internalParamsInput, internalParamsInput.config);\n'
+         '\tconst config = resolveEmbeddedRunConfig(internalParamsInput);'),
         (
             "\t\t\tcurrentInboundContext: params.currentInboundContext,",
             "\t\t\tcurrentInboundContext: params.currentInboundContext,\n"
+            "\t\t\tpantheonProfile: params.pantheonProfile,\n"
             "\t\t\tpantheonPhotoTurn: params.pantheonPhotoTurn,",
         ),
     ),
     "builtin-openclaw-4RNo5CR8.mjs": (
         "908ca851d3c7346cc91e1f24a35ba330f84f26e28c1f500cb231dd2b07b888b0",
-        _import("createNativePhotoHandoff, isNativePhotoProvenance, isPhotoRequiredProvenance, unavailablePhotoNotice"),
+        ('import ', 'import { profileOptions } from "./pantheon-agent-profiles.mjs";\n'
+         'import { createNativePhotoHandoff, isNativePhotoProvenance, isPhotoRequiredProvenance, photoReceiptTool, unavailablePhotoNotice } from "./pantheon-native-images.mjs";\nimport '),
+        ('\t\t\tlet boundTools = allTools;',
+         '\t\t\tconst receipt = photoReceiptTool(params.setup.sessionAgentId, attempt.inputProvenance, attempt.config);\n'
+         '\t\t\tif (receipt && allTools.some(tool => tool.name === "exec")) allTools.push(receipt);\n'
+         '\t\t\tlet boundTools = allTools;'),
+        ('\t\treturn streamFn(model, context, providerOptions);',
+         '\t\treturn streamFn(model, context, profileOptions(attempt, input.sessionAgentId, model, providerOptions));'),
         (
             "\tlet params = input;\n\tconst runAbortController = new AbortController();",
             "\tconst runAbortController = new AbortController();\n"
@@ -190,7 +276,8 @@ PATCHES = {
         ),
         (
             "\t\tconst reserveTokens = settingsManager.getCompactionReserveTokens();\n\t\tconst terminal = projectAgentRunAttemptTerminal(input.state.terminal);",
-            "\t\tattempt.pantheonPhotoHandoff?.capture(imageResult, attempt.skipPreparedUserTurnMessage ? void 0 : attempt.userTurnTranscriptRecorder);\n"
+            "\t\tawait attempt.pantheonPhotoHandoff?.capture(imageResult, attempt.skipPreparedUserTurnMessage ? void 0 : attempt.userTurnTranscriptRecorder);\n"
+            "\t\tattempt.pantheonImages = imageResult.images;\n"
             "\t\tif (!skipPromptSubmission && isNativePhotoProvenance(attempt.inputProvenance)) {\n"
             "\t\t\tconst recorded = await attempt.userTurnTranscriptRecorder?.resolveMessage();\n"
             "\t\t\tconst photoIndexes = (recorded ? readPersistedMediaFacts(recorded) ?? [] : []).flatMap((fact, index) => isImageMediaFact(fact) ? [index] : []);\n"
@@ -256,6 +343,7 @@ PATCHES = {
             '\t\t\t\t\t\tsourceTool: "sessions_send",\n\t\t\t\t\t\t...requesterIsSubagent',
             '\t\t\t\t\t\tsourceTool: "sessions_send",\n'
             '\t\t\t\t\t\t...photo ? { sourcePromptPrefix: photoCaptionStart } : {},\n'
+            '\t\t\t\t\t\t...photo?.instructionId ? { telegramInstructionId: photo.instructionId } : {},\n'
             '\t\t\t\t\t\t...requesterIsSubagent',
         ),
         (
@@ -413,7 +501,6 @@ def patch_openclaw(package: Path) -> None:
     version = json.loads(_read_pristine_file(package / "package.json")).get("version")
     if version != VERSION:
         raise ValueError(f"Native image patch requires OpenClaw {VERSION}; found {version!r}")
-    helper = dist / HELPER
     staged = {}
     for name, (digest, *replacements) in PATCHES.items():
         path = dist / name
@@ -431,8 +518,12 @@ def patch_openclaw(package: Path) -> None:
                 raise ValueError(f"Native image anchor is not unique in {name}: {anchor!r}")
             text = text.replace(anchor, replacement, 1)
         staged[path] = text.encode("utf-8")
-    helper_source = Path(__file__).with_name("native-images.mjs").read_bytes()
-    with helper.open("xb") as stream:
-        stream.write(helper_source)
+    helpers = {dist / name: Path(__file__).with_name(source).read_bytes() for name, source in HELPERS.items()}
+    for path in helpers:
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(path)
+    for path, data in helpers.items():
+        with path.open('xb') as stream:
+            stream.write(data)
     for path, data in staged.items():
         path.write_bytes(data)

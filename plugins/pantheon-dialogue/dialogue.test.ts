@@ -1,9 +1,22 @@
 import { expect, test } from 'bun:test';
 import { Dialogue } from './index';
+import { originalCommand } from './controls';
 
 const ctx = { channelId: 'telegram', senderId: '123', conversationId: '123', accountId: 'personal', sessionKey: 'agent:zeus:main' };
 const event = (content: string, id = '1') => ({ content, isGroup: false, messageId: id, channel: 'telegram', senderId: '123' });
 const report = '**Осталось лимитов · 12:00**\n———\n**GPT Team**\nНеделя — осталось 72% · сброс чт 10 дек';
+
+test('only original owner text or a single transcribed voice can change settings',()=>{
+  const message={chat:{type:'private',id:123},from:{id:123},message_id:1,text:'Верни Kimi'};
+  const voice={...message,text:undefined,voice:{file_id:'v'}};
+  expect(originalCommand(message,'123')).toBe('Верни Kimi');
+  expect(originalCommand(voice,'123','Подписки')).toBe('Подписки');
+  for(const extra of [{forward_origin:{}},{reply_to_message:{}},{edit_date:1},{quote:{}},{from:{id:99}},{sender_chat:{}},
+    {photo:[{}]},{chat:{type:'group',id:123}},{via_bot:{}}]) {
+    expect(originalCommand({...message,...extra},'123')).toBeUndefined();
+    expect(originalCommand({...voice,...extra},'123','Верни Kimi')).toBeUndefined();
+  }
+});
 
 test('standalone quota aliases bypass the model and retain reset and timestamp', async () => {
   const plugin = new Dialogue('personal', () => '123', async () => report);

@@ -15,7 +15,7 @@ RUN apt-get update \
         build-essential git xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 -m 0700 /build /build/artifacts
-COPY deploy/runtime.py deploy/native_images.py deploy/native-images.mjs deploy/releases.json /source/
+COPY deploy/runtime.py deploy/native_images.py deploy/native-images.mjs deploy/photo-context.mjs deploy/agent-profiles.mjs deploy/releases.json /source/
 USER 1000:1000
 RUN --mount=type=bind,from=artifacts,target=/incoming \
     set -eu; \

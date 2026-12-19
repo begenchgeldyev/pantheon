@@ -4,8 +4,9 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-async function createImageRpcFixture({ importOpenClaw, config, agents }) {
+export async function createImageRpcFixture({ importOpenClaw, config, agents }) {
   const { o: createSessionsSendTool } = await importOpenClaw('sessions-spawn-tool-COq67gBu.mjs');
+  const { n: waitForParticipant } = await importOpenClaw('session-participant-recording-Wq6KUm57.mjs');
   const { w: upsertSessionEntry } = await importOpenClaw('session-store-runtime-DrlYbn_f.mjs');
   const { _: normalizeRpcAttachmentsToChatAttachments } = await importOpenClaw('session-create-root-BJquoCws.mjs');
   const { o: parseMessageWithAttachments } = await importOpenClaw('chat-attachments-CA76hdKV.mjs');
@@ -56,6 +57,9 @@ async function createImageRpcFixture({ importOpenClaw, config, agents }) {
       } catch (caught) {
         error = caught;
       }
+      // The pinned tool returns before its participant write. Don't tear down
+      // the temporary agent database while the background writer still owns it.
+      for (const {agentId,sessionKey} of calls.slice(start)) await waitForParticipant({agentId,sessionKey});
       assert.deepEqual(unexpected, [], 'only known calls may reach the Gateway stub');
       return { result, error, calls: calls.slice(start) };
     };
@@ -72,7 +76,7 @@ async function createImageRpcFixture({ importOpenClaw, config, agents }) {
     return { prompt: parsed.message.trim(), existingImages: parsed.images, media: parsed.media, imageOrder: parsed.imageOrder };
   }
 
-  return { sender, receiver };
+  return { sender, receiver, sessions };
 }
 
 export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agents, provenance, buildInterSessionPromptContext,
@@ -142,7 +146,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
       existingImages: currentTurnImages.images, imageOrder: currentTurnImages.imageOrder,
     };
     const loaded = await load(zeus, turn, vision);
-    handoff.capture(loaded, activeRecorder);
+    await handoff.capture(loaded, activeRecorder);
     return { handoff, collected, bound, loaded, turn, recorder };
   }
 
@@ -151,7 +155,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
       input = vision, isOwnerCurrent = () => true, signal } = options;
     const handoff = createNativePhotoHandoff({ captions: [text], factIndexes, isOwnerCurrent, nonImagePaths: options.nonImagePaths }, signal);
     const loaded = await load(zeus, turn, input);
-    handoff.capture(loaded);
+    await handoff.capture(loaded);
     return { handoff, loaded };
   }
 
@@ -184,8 +188,8 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
       `Expected explicit refusal, got ${JSON.stringify(result?.details)}`);
   }
 
-  async function receivePhoto(agent, outcome, text, expected, prompt = photoPrompt(text)) {
-    const request = admittedRequest(agent, outcome, photoProvenance);
+  async function receivePhoto(agent, outcome, text, expected, prompt = photoPrompt(text), instructionId) {
+    const request = admittedRequest(agent, outcome, instructionId ? {...photoProvenance, telegramInstructionId:instructionId} : photoProvenance);
     assert.equal(request.message.split('\n')[0], '[Inter-session message] sourceSession=agent:zeus:main sourceChannel=telegram sourceTool=sessions_send isUser=false');
     assert.equal(request.message, prompt, 'RPC must keep the original caption inside the trusted envelope');
     assert.deepEqual(request.attachments, expected.map(attachment), 'Only exact current image bytes may be sent, in order');
@@ -207,11 +211,13 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
     check(name, agent, async () => {
       const { handoff, collected, bound, loaded } = await telegramAttempt(ingress);
       const messageIds = (ingress.album ?? [ingress.message]).map((item) => String(item.message_id));
-      assert.deepEqual(collected, { captions, messageIds, factIndexes: indexes });
+      assert.deepEqual(collected.captions, captions);
+      assert.deepEqual(collected.messageIds, messageIds);
+      assert.deepEqual(collected.factIndexes, indexes);
       assert.deepEqual(bound.factIndexes, indexes);
       assert.deepEqual(loaded.imageFactIndexes, indexes);
       assert.equal(loaded.failedMediaCount, 0);
-      return receivePhoto(agent, await ownerSender(handoff)(agent.id, 'Model supplied text', args), captions, images);
+      return receivePhoto(agent, await ownerSender(handoff)(agent.id, 'Model supplied text', args), captions, images, undefined, messageIds.at(-1));
     }, images);
   }
 
@@ -312,7 +318,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
 
       const retry = await load(zeus, { prompt: turn.prompt, userTurnTranscriptRecorder: recorder }, textOnly);
       assert.deepEqual(retry.images, []);
-      handoff.capture(retry, recorder);
+      await handoff.capture(retry, recorder);
       assert.equal(handoff.photoUnavailable, true);
       assert.equal(handoff.projectPrompt(rendered), `${unavailablePhotoNotice}\n${visionPrompt}`);
       await assert.rejects(() => submit(retry, textOnly), { name: 'Error', message: unavailablePhotoNotice });
@@ -332,6 +338,9 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
 
     for (const agent of receivers) {
       const albumCaptions = [`  ${caption}\n`, ' \tSecond photo caption.  '];
+      checkTelegramRpc('sessions_send: image document without extension', agent,
+        { message: { ...photoMessage(120, caption), photo: undefined, document: { file_id: 'pic', mime_type: 'image/png' } },
+          media: [{ ...photoMedia(greenPng), kind: 'document' }] }, [caption], [0], [greenPng]);
       const album = mediaGroup([[photoMessage(201, albumCaptions[0]), photoMedia(greenPng)], [photoMessage(202, albumCaptions[1]), photoMedia(redJpeg)]]);
       const primary = { ...album.album[0], caption: albumCaptions.map((text) => text.trim()).join('\n') };
       checkTelegramRpc('sessions_send: Telegram album preserves both raw captions and photo order', agent,
@@ -359,10 +368,12 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
       const persist = async (input) => JSON.parse(JSON.stringify(await createUserTurnTranscriptRecorder({ input }).resolveMessage()));
       const { recorder, handoff } = await telegramAttempt({ ...projectedIngress, provenance: telegramPhotoTranscriptProvenance(externalTelegram) });
       const zeusTurn = JSON.parse(JSON.stringify(await recorder.resolveMessage()));
-      const request = admittedRequest(hermes, await ownerSender(handoff)(hermes.id, 'Model supplied text'), photoProvenance);
+      const instructionId=String(projectedIngress.album.at(-1).message_id);
+      const request = admittedRequest(hermes, await ownerSender(handoff)(hermes.id, 'Model supplied text'), {...photoProvenance,telegramInstructionId:instructionId});
       const received = await receiver(request);
       const receiverTurn = await persist({ text: received.prompt, provenance: normalizeInputProvenance(request.inputProvenance),
         idempotencyKey: buildRunUserTurnIdempotencyKey(request.idempotencyKey) });
+      assert.equal(receiverTurn.provenance.telegramInstructionId,instructionId);
       const literalText = await persist({ text: captionBlocks(rawCaptions), provenance: externalTelegram, idempotencyKey: 'fixture-text-turn' });
       const recoveryTurn = await persist({ text: 'Continue the interrupted request.',
         provenance: { kind: 'internal_system', sourceTool: 'main_session_restart_recovery' } });
@@ -391,7 +402,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
     for (const [label, ingress, collectedIndexes, boundIndexes, loadedIndexes] of [
       ['incomplete album download', mediaGroup([[photo, photoMedia(redJpeg)], [nextPhoto, { kind: 'image', unavailable: { reason: 'download-failed' } }]]), [], [], [0]],
       ['album member from a different sender', mediaGroup([[photo, photoMedia(redJpeg)], [{ ...nextPhoto, from: { id: 102 } }, photoMedia(greenPng)]]), [], [], [0, 1]],
-      ['forwarded Telegram photo', { message: { ...photo, forward_origin: { type: 'hidden_user' } }, media: [photoMedia(redJpeg)] }, [], [], [0]],
+      ['foreign forward', { message: { ...photo, from: { id: 102 }, forward_origin: { type: 'hidden_user' } }, media: [photoMedia(redJpeg)] }, [], [], [0]],
       ['mismatched source message ID', { message: photo, media: [photoMedia(redJpeg)], sourceMessageId: '999' }, [0], [], [0]],
       ['unrelated media fact', { message: photo, media: [{ ...photoMedia(redJpeg), sourceMessageId: '999' }] }, [], [], [0]],
       ['wrong attempt recorder', { message: photo, media: [photoMedia(redJpeg)], wrongRecorder: true }, [0], [0], [0]],
@@ -531,7 +542,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
       const { s: persistInboundImagesForTranscript } = await importOpenClaw('chat-attachments-CA76hdKV.mjs');
       const { t: maxMediaBytes, i: deleteMediaBuffer } = await importOpenClaw('store-BSH_8q1Q.mjs');
       const { handoff } = await telegramAttempt(projectedIngress);
-      const request = admittedRequest(hermes, await ownerSender(handoff)(hermes.id, 'Model supplied text'), photoProvenance);
+      const request = admittedRequest(hermes, await ownerSender(handoff)(hermes.id, 'Model supplied text'), {...photoProvenance,telegramInstructionId:'502'});
       const turn = await receiver(request);
       const imagePayloads = (images) => images.map(({ mimeType, data }) => ({ mimeType, data }));
       assert.deepEqual(imagePayloads(turn.existingImages), imagePayloads([redJpeg, greenPng]));
@@ -551,7 +562,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
           mediaImageLayout: { slots: entries.map(({ imageKind: kind }, factIndex) => ({ kind, factIndex })) },
         } });
         const message = await recorder.resolveMessage();
-        assert.deepEqual(message.provenance, photoProvenance);
+        assert.deepEqual(message.provenance, {...photoProvenance,telegramInstructionId:'502'});
         assert.equal(isPhotoRequiredProvenance(message.provenance), true);
         return load(hermes, { prompt: turn.prompt, userTurnTranscriptRecorder: recorder }, vision);
       }
@@ -595,13 +606,13 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
       const documentMessage = { message_id: 401, chat: photo.chat, from: photo.from, document: { file_id: 'notes', mime_type: 'text/plain' } };
       const album = mediaGroup([[documentMessage, document], [photoMessage(402, caption), photoMedia(redJpeg)]]);
       const { handoff, collected, bound, loaded } = await telegramAttempt({ ...album, message: album.album[1] });
-      assert.deepEqual(collected, { captions: [caption], messageIds: ['402'], factIndexes: [1] });
+      assert.deepEqual(collected, { captions: [caption], messageIds: ['402'], factIndexes: [1], forwarded:false, albumId:'photo-fixture-album' });
       assert.deepEqual(bound.nonImagePaths, [documentPath]);
       assert.deepEqual(loaded.imageFactIndexes, [1]);
       assert.equal(loaded.failedMediaCount, 0);
       const documentLine = fileLine(documentPath);
       const outcome = await ownerSender(handoff)(hermes.id, `${caption}\n${fileLine(inboundPath(unrelatedPng))}`);
-      return receivePhoto(hermes, outcome, caption, [redJpeg], `${photoPrompt(caption)}\n${documentLine}`);
+      return receivePhoto(hermes, outcome, caption, [redJpeg], `${photoPrompt(caption)}\n${documentLine}`, '402');
     }, [redJpeg]);
     return;
   }

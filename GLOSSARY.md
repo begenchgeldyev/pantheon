@@ -33,6 +33,10 @@ _Avoid_: route, allowlist entry, connection
 Zeus passing the owner's exact words to a specialist, with any current photos as structured attachments and other attached files as references. An explicitly requested fact passed directly between specialists is also a hand-off.
 _Avoid_: delegation, transfer, tell
 
+**Native vision**:
+The answering god sees the image itself. When Zeus hands a photo to a specialist, both see the original image independently; a caption or another god's description alone does not count.
+_Avoid_: photo forwarding, caption reading
+
 **`NO_REPLY`**:
 The silence token that ends a turn so no answering turn is generated. `REPLY_SKIP`, `ANNOUNCE_SKIP` and `HEARTBEAT_OK` belong to the same family.
 _Avoid_: silence mode, empty message, ack
@@ -108,6 +112,18 @@ _Avoid_: alert, notification, send
 _Avoid_: delivered (as a synonym for sent), success
 
 ## Operations
+
+**Model profile**:
+A choice of subscription, model and reasoning level for the household or an individual god. Each god uses one active profile at a time.
+_Avoid_: subscription, visitor profile
+
+**Tracked subscription**:
+A subscription the owner wants included in the limits report, whether or not the household uses it for requests. Stopping tracking does not by itself remove the account connection.
+_Avoid_: active model profile
+
+**Account connection**:
+The saved authorization that lets Pantheon use a particular account. Removing a connection is distinct from cancelling the subscription with its provider.
+_Avoid_: subscription, model profile
 
 **Passive install**:
 Copying production files to explicit destinations without reloading, enabling, activating or sending anything. Activation is always a separate, approved step.

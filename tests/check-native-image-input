@@ -41,10 +41,14 @@ if (( ${#patched[@]} )); then
   fi
   trap 'rm -rf -- "$stage"' EXIT
   patch_files=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo/deploy" python3 -c \
-    'from native_images import PATCHES, HELPER; print(HELPER, *PATCHES, sep="\n")')
+    'from native_images import PATCHES, HELPERS; print(*HELPERS, "--", *PATCHES, sep="\n")')
   mapfile -t patch_files <<< "$patch_files"
-  helper=${patch_files[0]}
-  chunks=("${patch_files[@]:1}")
+  helpers=() chunks=()
+  for file in "${patch_files[@]}"; do
+    [[ $file != -- ]] || break
+    helpers+=("$file")
+  done
+  chunks=("${patch_files[@]:${#helpers[@]}+1}")
   "${docker_run[@]}" --entrypoint /usr/bin/tar "$image" -C "$package" -cf - package.json "${chunks[@]/#/dist/}" \
     | tar -xf - --no-same-owner -C "$stage"
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo/deploy" python3 -c \
@@ -53,7 +57,7 @@ if (( ${#patched[@]} )); then
     --mount "type=bind,source=$stage/package.json,target=$package/package.json,readonly"
     --mount "type=bind,source=$repo/tests/native-image-rpc.mjs,target=/native-image-rpc.mjs,readonly"
   )
-  for chunk in "${chunks[@]}" "$helper"; do
+  for chunk in "${chunks[@]}" "${helpers[@]}"; do
     test_mounts+=(--mount "type=bind,source=$stage/dist/$chunk,target=$package/dist/$chunk,readonly")
   done
 fi

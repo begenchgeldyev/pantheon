@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='pantheon-install-', dir=os.environ.get(
     files += ['bin/pantheon_ops/portfolio.py', 'server/pantheon-portfolio.service']
     files += ['plugins/pantheon-portfolio/'+n for n in ['index.ts','queries.ts','package.json','openclaw.plugin.json']]
     files += ['bin/pantheon-calendar', 'bin/pantheon_ops/calendar_context.py']
-    dialogue_files = ['index.ts','notes.ts','package.json','openclaw.plugin.json']
+    dialogue_files = ['index.ts','notes.ts','controls.ts','package.json','openclaw.plugin.json']
     files += ['plugins/pantheon-dialogue/'+n for n in dialogue_files]
     for name in files:
         dest = source/name

@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 from pathlib import Path
@@ -173,10 +174,26 @@ class DeployWorkflowTest(unittest.TestCase):
                                       stdout=subprocess.PIPE, text=True) as process:
                     stdout, _ = process.communicate(timeout=10)
                     status = process.returncode
-                stderr = os.read(master, 8192).decode()
+                # The terminal can return the echoed approval separately from
+                # the diagnostic. Close our writer and drain through EOF.
+                os.close(slave)
+                slave = None
+                output = bytearray()
+                while True:
+                    try:
+                        chunk = os.read(master, 8192)
+                    except OSError as exc:
+                        if exc.errno == errno.EIO:  # Linux PTY hangup
+                            break
+                        raise
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                stderr = output.decode()
             finally:
                 os.close(master)
-                os.close(slave)
+                if slave is not None:
+                    os.close(slave)
         else:
             process = subprocess.run([self.deploy], env=env, cwd=self.root, input=approval + "\n", text=True,
                                      capture_output=True, timeout=10)
