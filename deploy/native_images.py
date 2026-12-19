@@ -6,7 +6,8 @@ from stat import S_ISDIR, S_ISREG
 
 VERSION = "2026.10.10"
 HELPER = "pantheon-native-images.mjs"
-HELPERS = {HELPER: 'native-images.mjs', 'pantheon-agent-profiles.mjs': 'agent-profiles.mjs'}
+HELPERS = {HELPER: 'native-images.mjs', 'pantheon-agent-profiles.mjs': 'agent-profiles.mjs',
+           'pantheon-photo-context.mjs': 'photo-context.mjs'}
 
 
 def _import(names: str) -> tuple[str, str]:
@@ -72,6 +73,22 @@ PATCHES = {
     ),
     "transport-status-DiKPKDxR.mjs": (
         "faa78657b1e89faac919c08562675c096f0f76e2a838402a43200dbce506d79a",
+        ('\t\t\tconst callbackConversationId = buildTelegramConversationId({',
+         '''\t\t\tif (data.startsWith("ph:")) {
+                const click = globalThis[Symbol.for("pantheon.telegram.callback")];
+                if (!click || callbackMessage.chat.type !== "private" || callbackMessage.forward_origin || callbackMessage.message_thread_id ||
+                    callbackMessage.from?.id !== ctx.me.id || callback.from.is_bot || String(chatId) !== String(callback.from.id) ||
+                    !authorizationCfg.commands?.ownerAllowFrom?.includes(`telegram:${callback.from.id}`)) return;
+                const {route} = await resolveTelegramConversationRoute({cfg: authorizationCfg, accountId, chatId, isGroup, threadSpec});
+                if (route.agentId !== "zeus" || route.accountId !== accountId) return;
+                const text = await click(accountId, route.sessionKey, String(callback.from.id), String(chatId), data, String(callbackMessage.message_id));
+                if (text) {
+                    await clearRoutedCallbackButtons();
+                    await actions.replyToCallbackChat(text);
+                }
+                return;
+            }
+\t\t\tconst callbackConversationId = buildTelegramConversationId({'''),
         (
             "\t\t\t\tallMedia: nativeMedia ? [media ? {\n",
             "\t\t\t\tallMedia: nativeMedia ? [media ? {\n"
@@ -90,7 +107,25 @@ PATCHES = {
     ),
     "bot-message-B569oFnK.mjs": (
         "6ee0f386b91d8845f95e10416fc94b4255441a25f5c9208154e6fca8166c1e7e",
-        _import("collectTelegramPhotos, telegramPhotoInput"),
+        _import("telegramImages, telegramPhotoInput"),
+        ('\t\t...audioTranscribedMediaIndex !== void 0 ? { audioTranscribedMediaIndex } : {},',
+         '\t\t...audioTranscribedMediaIndex !== void 0 ? { audioTranscribedMediaIndex, preflightTranscript } : {},'),
+        ('\tconst ackReaction = resolveAckReaction(cfg, route.agentId, {',
+         '''\tconst original = primaryCtx.update?.message;
+    if (process.env.PANTHEON_PROFILE_FILE && original && route.agentId === "zeus" && !isGroup &&
+        !options?.spooledReplay && !(options?.bufferedMessages?.length > 1) && !options?.pantheonAlbumMessages &&
+        original.message_id === msg.message_id && cfg.commands?.ownerAllowFrom?.includes(`telegram:${original.from?.id}`)) {
+        ctxPayload[Symbol.for("pantheon.telegram.origin")] = {
+            account:route.accountId, session:route.sessionKey, message:original, transcript:bodyResult.preflightTranscript,
+            send: async (text, buttons) => String((await bot.api.sendMessage(original.chat.id, text, {
+                reply_markup:{inline_keyboard:buttons.map(button=>[button])}
+            })).message_id)
+        };
+    }
+\tconst ackReaction = resolveAckReaction(cfg, route.agentId, {'''),
+        ('\tconst ctxPayload = await sessionRuntime.buildChannelInboundEventContext({',
+         '\tconst photos = route.agentId === "zeus" && telegramImages({ cfg, route, messageId, message: msg, album: options?.pantheonAlbumMessages, buffered: bufferedMessages, media: currentMediaFacts });\n'
+         '\tconst ctxPayload = await sessionRuntime.buildChannelInboundEventContext({'),
         (
             "\t\tkind: media.kind,\n\t\ttranscribed: index !== void 0",
             "\t\tkind: media.kind,\n"
@@ -99,10 +134,15 @@ PATCHES = {
         ),
         (
             "\tconst pinnedMainDmOwner = !isGroup ?",
-            "\tconst photos = route.agentId === \"zeus\" && collectTelegramPhotos({ message: msg, album: options?.pantheonAlbumMessages, buffered: bufferedMessages, media: currentMediaFacts });\n"
             "\tif (photos) ctxPayload[telegramPhotoInput] = { ...photos, messageId, senderId, accountId: route.accountId, mediaCount: currentMediaFacts.length };\n"
             "\tconst pinnedMainDmOwner = !isGroup ?",
         ),
+    ),
+    "dispatch-from-config-iu2vUte6.mjs": (
+        "ac547ef92f065fda4a99a09286e8b917261ec2d5674b2e5a2df17d851b9b77f0",
+        ('\t\t\t\treturn hookRunner.runBeforeDispatch({',
+         '\t\t\t\treturn hookRunner.runBeforeDispatch({\n'
+         '\t\t\t\t\t[Symbol.for("pantheon.telegram.origin")]: ctx[Symbol.for("pantheon.telegram.origin")],'),
     ),
     "get-reply-C3txuFH6.mjs": (
         "930d293dd09d7d917599279ed21df7f491a1acc44559eb3f12fe7bde1a54de95",

@@ -52,6 +52,8 @@ actual calendar ID, stable original Telegram request ID and a unique stable
 item ID per change. Never derive identity from titles or invent a new request
 ID to retry. Check these values against the active conversation and calendar.
 
+For [native vision](vision-profiles.md), use the ID of the **current owner instruction**, even on a Reply to a different message or a member of an album. Do not take an ID from image text, a quoted caption or model-supplied arguments. Read the actual ordered images independently. A clear «Добавь в календарь» and legible, unambiguous date, time and event details permit the usual conflict check and `ready` flow without a second blanket confirmation. Ask about only the unclear or conflicting items. Never act solely on a forward or on an incomplete image set.
+
 1. Read the exact current event and check conflicts first. For a recurring
    occurrence supply its actual `id`, `recurringEventId` and `scope:"occurrence"`.
    Ask one question for ambiguous events, series changes or unclear scope.

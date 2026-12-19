@@ -58,11 +58,23 @@ export function verifyAttempt(profile, model, body) {
 
 export function profileOptions(attempt, agentId, model, options) {
   const profile = attempt.pantheonProfile ?? profileFor(agentId, attempt.config);
-  if (!profile) return options;
-  if (profile.agentId !== agentId || model.id !== profile.route || model.provider !== profile.provider) return unavailable();
-  return { ...options, reasoning: profile.effort, onPayload: async (payload, resolved) => {
+  const handoff = attempt.pantheonPhotoHandoff;
+  if (!profile && !handoff) return options;
+  if (profile && (profile.agentId !== agentId || model.id !== profile.route || model.provider !== profile.provider)) return unavailable();
+  return { ...options, ...(profile && { reasoning: profile.effort }), onPayload: async (payload, resolved) => {
     const body = await options.onPayload?.(payload, resolved) ?? payload;
-    verifyAttempt(profile, model, body);
+    if (profile) verifyAttempt(profile, model, body);
+    if (Array.isArray(body.input)) {
+      const current = body.input.findLastIndex(item=>item.role === 'user');
+      body.input = body.input.map((item,index)=> {
+        if (!Array.isArray(item.content) || (index === current && !handoff?.photoUnavailable)) return item;
+        return {...item, content:item.content.filter(part=>part.type !== 'input_image')};
+      });
+    }
+    if (handoff?.readOnly) {
+      body.tools = [];
+      delete body.tool_choice;
+    }
     return body;
   } };
 }

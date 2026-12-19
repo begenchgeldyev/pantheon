@@ -3,7 +3,19 @@ import {test} from 'node:test';
 import {mkdtempSync, writeFileSync, chmodSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {profileFor, pinRun, verifyAttempt} from '../deploy/agent-profiles.mjs';
+import {profileFor, pinRun, verifyAttempt, profileOptions} from '../deploy/agent-profiles.mjs';
+
+test('outgoing projection omits unrelated history and denies tools on incomplete media',async()=>{
+  const image={type:'input_image',image_url:'fixture'};
+  const body={input:[{role:'user',content:[image]}, {role:'user',content:[image]}],tools:[{}]};
+  const project = handoff => profileOptions({pantheonPhotoHandoff:handoff},'zeus',{},{}).onPayload(structuredClone(body));
+  const ok=await project({photoUnavailable:false,readOnly:false});
+  assert.deepEqual(ok.input[0].content,[]);
+  assert.deepEqual(ok.input[1].content,[image]);
+  const missing=await project({photoUnavailable:true,readOnly:true});
+  assert.deepEqual(missing.input[1].content,[]);
+  assert.deepEqual(missing.tools,[]);
+});
 
 test('existing session and fork use the verified route, even with stale session overrides', t => {
   const dir = mkdtempSync(join(tmpdir(),'profiles-'));

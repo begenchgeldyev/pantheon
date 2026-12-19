@@ -207,7 +207,9 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
     check(name, agent, async () => {
       const { handoff, collected, bound, loaded } = await telegramAttempt(ingress);
       const messageIds = (ingress.album ?? [ingress.message]).map((item) => String(item.message_id));
-      assert.deepEqual(collected, { captions, messageIds, factIndexes: indexes });
+      assert.deepEqual(collected.captions, captions);
+      assert.deepEqual(collected.messageIds, messageIds);
+      assert.deepEqual(collected.factIndexes, indexes);
       assert.deepEqual(bound.factIndexes, indexes);
       assert.deepEqual(loaded.imageFactIndexes, indexes);
       assert.equal(loaded.failedMediaCount, 0);
@@ -332,6 +334,9 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
 
     for (const agent of receivers) {
       const albumCaptions = [`  ${caption}\n`, ' \tSecond photo caption.  '];
+      checkTelegramRpc('sessions_send: image document without extension', agent,
+        { message: { ...photoMessage(120, caption), photo: undefined, document: { file_id: 'pic', mime_type: 'image/png' } },
+          media: [{ ...photoMedia(greenPng), kind: 'document' }] }, [caption], [0], [greenPng]);
       const album = mediaGroup([[photoMessage(201, albumCaptions[0]), photoMedia(greenPng)], [photoMessage(202, albumCaptions[1]), photoMedia(redJpeg)]]);
       const primary = { ...album.album[0], caption: albumCaptions.map((text) => text.trim()).join('\n') };
       checkTelegramRpc('sessions_send: Telegram album preserves both raw captions and photo order', agent,
@@ -391,7 +396,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
     for (const [label, ingress, collectedIndexes, boundIndexes, loadedIndexes] of [
       ['incomplete album download', mediaGroup([[photo, photoMedia(redJpeg)], [nextPhoto, { kind: 'image', unavailable: { reason: 'download-failed' } }]]), [], [], [0]],
       ['album member from a different sender', mediaGroup([[photo, photoMedia(redJpeg)], [{ ...nextPhoto, from: { id: 102 } }, photoMedia(greenPng)]]), [], [], [0, 1]],
-      ['forwarded Telegram photo', { message: { ...photo, forward_origin: { type: 'hidden_user' } }, media: [photoMedia(redJpeg)] }, [], [], [0]],
+      ['foreign forward', { message: { ...photo, from: { id: 102 }, forward_origin: { type: 'hidden_user' } }, media: [photoMedia(redJpeg)] }, [], [], [0]],
       ['mismatched source message ID', { message: photo, media: [photoMedia(redJpeg)], sourceMessageId: '999' }, [0], [], [0]],
       ['unrelated media fact', { message: photo, media: [{ ...photoMedia(redJpeg), sourceMessageId: '999' }] }, [], [], [0]],
       ['wrong attempt recorder', { message: photo, media: [photoMedia(redJpeg)], wrongRecorder: true }, [0], [0], [0]],
@@ -595,7 +600,7 @@ export async function checkPatchedImageRpc({ mode, importOpenClaw, config, agent
       const documentMessage = { message_id: 401, chat: photo.chat, from: photo.from, document: { file_id: 'notes', mime_type: 'text/plain' } };
       const album = mediaGroup([[documentMessage, document], [photoMessage(402, caption), photoMedia(redJpeg)]]);
       const { handoff, collected, bound, loaded } = await telegramAttempt({ ...album, message: album.album[1] });
-      assert.deepEqual(collected, { captions: [caption], messageIds: ['402'], factIndexes: [1] });
+      assert.deepEqual(collected, { captions: [caption], messageIds: ['402'], factIndexes: [1], forwarded:false, albumId:'photo-fixture-album' });
       assert.deepEqual(bound.nonImagePaths, [documentPath]);
       assert.deepEqual(loaded.imageFactIndexes, [1]);
       assert.equal(loaded.failedMediaCount, 0);

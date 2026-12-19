@@ -112,7 +112,12 @@ test('missing or unreadable photo asks for text and cannot be forwarded', async 
 test('complete current photo retains exact caption and bytes', async () => {
   const { createNativePhotoHandoff } = await load('pantheon-native-images.mjs');
   const handoff = createNativePhotoHandoff({ captions: ['  завтра?\n15:00'], factIndexes: [0], isOwnerCurrent: () => true });
-  handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data: 'YWJj' }] });
-  assert.equal(handoff.read().attachments[0].content, 'YWJj');
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFUlEQVR42mOUOxHAgA0wMeAAg1MCAPaaAUaLEdgfAAAAAElFTkSuQmCC';
+  for (const bad of ['YWJj', data.slice(0,-8)]) {
+    handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data: bad }] });
+    assert.throws(() => handoff.read());
+  }
+  handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data }] });
+  assert.equal(handoff.read().attachments[0].content, data);
   assert.equal(handoff.read().message, '[Telegram photo caption]\n  завтра?\n15:00\n[/Telegram photo caption]');
 });

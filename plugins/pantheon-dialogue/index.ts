@@ -4,13 +4,17 @@ import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import type { OpenClawPluginApi, OpenClawPluginDefinition } from 'openclaw/plugin-sdk/plugin-entry';
 import { Notes, type Fork } from './notes';
+import { installedControls, originalCommand, type Origin } from './controls';
+
+const origin = Symbol.for('pantheon.telegram.origin');
+const callback = Symbol.for('pantheon.telegram.callback');
 
 const route = 'agent:zeus:main';
 const unavailable = 'Лимиты сейчас недоступны.';
 const commands = new Set(['лимиты', 'лимиьы', 'лимиы', 'kbvbns', '/limits']);
 type Context = { senderId?: string; sessionKey?: string; messageId?: string; accountId?: string;
   conversationId?: string; channelId?: string };
-type Message = Context & { content: string; channel?: string; isGroup?: boolean; body?: string };
+type Message = Context & { content: string; channel?: string; isGroup?: boolean; body?: string; [origin]?:Origin };
 type PortfolioEntry = { enabled?: boolean; config?: Record<string, unknown> };
 
 // The portfolio webhook replaces private questions before any dispatch hook runs.
@@ -76,6 +80,14 @@ export class Dialogue {
     try { return this.owner(); } catch { return ''; }
   }
 
+  async click(account:string, session:string, sender:string, chat:string, data:string, prompt:string) {
+    if(account!==this.account || session!==route || !/^[1-9]\d{0,18}$/.test(sender) || sender!==chat ||
+       this.identity()!==sender || this.notes?.collecting())return;
+    const current=()=>this.identity()===sender && !this.notes?.collecting();
+    const result=await installedControls(account+':'+sender)?.click(data,prompt,current);
+    if(current())return result;
+  }
+
   async dispatch(event: Message, ctx: Context) {
     if (ctx.channelId !== 'telegram' || ctx.accountId !== this.account || ctx.sessionKey !== route ||
         event.isGroup !== false || !event.messageId || (ctx.messageId && ctx.messageId !== event.messageId) ||
@@ -90,6 +102,17 @@ export class Dialogue {
     const key = owner + ':' + event.messageId;
     if (this.recent.has(key)) return { handled: true };
     const command = event.content.trim().toLowerCase();
+    const controls = installedControls(this.account+':'+owner);
+    if(controls && !this.notes?.accepts(command)) {
+      const source=event[origin];
+      if(!source || source.account!==this.account || source.session!==route || String(source.message.message_id)!==event.messageId)return;
+      const raw=originalCommand(source.message,owner,source.transcript);
+      if(!raw)return;
+      const current=()=>this.identity()===owner && !this.notes?.collecting();
+      const text=await controls.command(raw,event.messageId,current,source.send,this.read);
+      if(text===undefined)return;
+      return text && current()?{handled:true,text}:{handled:true};
+    }
     const quota = commands.has(command) && !this.notes?.collecting();
     if (!quota && !this.notes?.accepts(command)) return;
     this.recent.add(key);
@@ -111,6 +134,7 @@ export default {
     if (typeof account !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(account)) return;
     const plugin = new Dialogue(account, ownerChat, limits, request => api.runtime.subagent.forkSession(request),
       Date.now, api.config.plugins?.entries?.['pantheon-portfolio']);
+    if(process.env.PANTHEON_PROFILE_FILE) Object.assign(globalThis,{[callback]:plugin.click.bind(plugin)});
     api.on('before_dispatch', (event, ctx) => plugin.dispatch(event, ctx), { priority: 9000 });
   },
 } satisfies OpenClawPluginDefinition;
