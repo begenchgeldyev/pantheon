@@ -78,6 +78,22 @@ class CalendarTest(unittest.TestCase):
         self.assertEqual(self.run_item('resolve', event=evidence, error='timeout')['status'], 'unknown')
         self.assertEqual(self.run_item('resolve', event=evidence)['status'], 'verified')
 
+    def test_batch_needs_explicit_target(self):
+        for part in ('a', 'b'):
+            fields = self.prepare(item=part, event=dict(self.event, id=part))['fields']
+            event = dict(fields, id=part)
+            self.assertEqual(self.run_item('resolve', item=part, event=event)['status'], 'verified')
+        self.assertEqual(self.run_item('context'), {'ask': 'target'})
+        self.assertEqual(self.run_item('followup', item='a', change='move', minutes=10)['eventId'], 'a')
+
+    def test_pending_revision_invalidates_previous_confirmation(self):
+        self.prepare(ask=True)
+        revised = self.run_item('followup', correction=True, change='shorten', minutes=30)
+        self.assertEqual(revised['proposal']['start'], '2026-12-19T23:30:00+07:00')
+        self.assertEqual(revised['proposal']['end'], '2026-12-20T00:30:00+07:00')
+        self.assertNotIn('fields', self.run_item('confirm'))
+        self.assertEqual(self.run_item('confirm', revision=revised['revision'])['fields'], revised['proposal'])
+
     def test_readback_requires_identity(self):
         plan = self.run_item('prepare', operation='create', start='2026-12-19T23:30:00+07:00',
                              end='2026-12-20T01:00:00+07:00', summary='fixture')

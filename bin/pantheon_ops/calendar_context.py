@@ -118,10 +118,13 @@ def request(db, item, now):
             if len(pending) > 1 or (pending and rows[0] != pending[0]):
                 return {'ask': 'target'}
             source, part, state, encoded = rows[0]
+            if state == 'verified' and any(row[0] == source for row in rows[1:]):
+                return {'ask': 'target'}
             plan = json.loads(encoded)
             if state not in ('confirm', 'verified') or (state == 'verified' and plan['operation'] == 'delete'):
                 return {'ask': 'target'}
-            return {'request': source, 'item': part, 'status': state, 'target': plan['fields']}
+            return {'request': source, 'item': part, 'status': state, 'target': plan['fields'],
+                    'revision': plan.get('revision', 0)}
         key = (*scope, identifier(item['request']), identifier(item['item']))
         row = db.execute(f'SELECT status, plan, touched FROM operations WHERE {KEY}', key).fetchone()
         if row is None:
@@ -141,6 +144,8 @@ def request(db, item, now):
         fields = plan['fields']
         fresh = 0 <= now - touched < TTL
         if action == 'confirm' and status == 'confirm' and fresh:
+            if item.get('revision', 0) != plan.get('revision', 0):
+                return {'ask': 'confirmation'}
             db.execute(f"UPDATE operations SET status='unknown', touched=? WHERE {KEY}", (now, *key))
             return {'status': 'ready', 'fields': fields}
         if action == 'resolve' and status == 'unknown':
@@ -153,6 +158,13 @@ def request(db, item, now):
                 db.execute(f'UPDATE operations SET status=?, plan=?, touched=? WHERE {KEY}',
                            (status, json.dumps(plan), now, *key))
         if action == 'followup':
+            if fresh and status == 'confirm' and plan['operation'] == 'update' and item.get('correction') is True:
+                if item['change'] == 'after' or item.get('revision', 0) != plan.get('revision', 0):
+                    return {'ask': 'confirmation'}
+                fields.update(change_window(plan['original'], item))
+                plan['revision'] = plan.get('revision', 0) + 1
+                db.execute(f'UPDATE operations SET plan=?, touched=? WHERE {KEY}', (json.dumps(plan), now, *key))
+                return {'status': 'confirm', 'revision': plan['revision'], 'proposal': fields}
             if not fresh or status != 'verified' or plan['operation'] == 'delete':
                 return {'ask': 'target'}
             window = plan.get('original', fields) if item.get('correction') else fields
