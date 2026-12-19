@@ -21,7 +21,7 @@ function fixture(t:()=>void = ()=>{}) {
   const prompts:any[]=[];
   const owner=()=>true;
   const run=(text:string)=>controls.command(text, String(++seq),owner,async (text,buttons)=>{prompts.push({text,buttons}); return '55';},
-    async()=>'**Осталось лимитов · 11:15**\n**GPT Team**\nНеделя — осталось 32%\n**Kimi Pro**\nНедоступно · secret\n**Сбросы**\nKimi Pro — 3\nGPT Team — 1');
+    async()=>'**Осталось лимитов · 11:15**\n**GPT Team**\nНеделя — осталось 32%\n**Kimi Pro**\nНедоступно · secret\n**Сбросы**\nKimi Pro — 3\nGPT Team — 1',()=>true);
   return {run,read,rows,prompts,owner,make,file,restart(){controls=make();},cleanup(){rmSync(dir,{recursive:true});}};
 }
 
@@ -72,4 +72,63 @@ test('only a fresh button for the exact prompt and generation can remove shared 
       if(action==='timeout')expect(result).toContain('не подтверждено');
     } finally {f.cleanup();}
   }
+});
+
+test('a concurrent switch and an authorization change cannot race a verified switch',async()=>{
+  const f=fixture();
+  try {
+    let resume!:()=>void;
+    const paused=new Promise<void>(resolve=>{resume=resolve;});
+    const controls=new Controls(f.file,()=>f.rows,async()=>{await paused;return true;});
+    const first=controls.command('Используй GPT Personal','99',f.owner,async()=>'',async()=>'',()=>true);
+    expect(await f.run('Зевс, поставь себе medium')).toContain('недоступно');
+    f.rows[1].generation='g2';
+    resume();
+    expect(await first).toContain('не удалось');
+    expect(f.read().profiles.zeus.connectionId).toBe('id0');
+  } finally {f.cleanup();}
+});
+
+test('a proxy alias absent from the gateway registry cannot be reported as effective',async()=>{
+  const f=fixture();
+  try {
+    const controls=new Controls(f.file,()=>f.rows,async()=>true);
+    const result=await controls.command('Используй GPT Personal','88',f.owner,async()=>'',async()=>'',()=>false);
+    expect(result).toContain('не удалось');
+    expect(f.read().profiles.zeus.connectionId).toBe('id0');
+  } finally {f.cleanup();}
+});
+
+test('a candidate remains fenced until readback; a timed out removal reconciles without retry',async()=>{
+  const f=fixture();
+  try {
+    const observed=[];
+    const controls=new Controls(f.file,()=>f.rows,async()=>{observed.push(f.read());return true;});
+    await controls.command('Зевс, поставь себе medium','11',f.owner,async()=>'',async()=>'',()=>true);
+    expect(observed.at(-1).switching).toBe(true);
+    expect(f.read().switching).toBeUndefined();
+    await f.run('Я больше не пользуюсь Kimi');
+    let reads=0,attempts=0;
+    let removing;
+    const timedOut=new Controls(f.file,()=>{reads++;return f.rows;},async()=>{attempts++;removing=f.read().removing;throw Error('timeout');});
+    const data=f.prompts[0].buttons[0].callback_data;
+    expect(await timedOut.click(data,'55',f.owner)).toContain('не подтверждено');
+    expect(reads).toBe(2);
+    expect(removing).toEqual({connectionId:'id2',generation:'g1'});
+    expect(f.read().removing).toBeUndefined();
+    await timedOut.click(data,'55',f.owner);
+    expect(attempts).toBe(1);
+  } finally {f.cleanup();}
+});
+
+test('a blocked snapshot cannot report a successful change and a removed account stays visible as unavailable',async()=>{
+  const f=fixture();
+  try {
+    await f.run('Подписки');
+    f.rows.splice(2,1);
+    expect(await f.run('Лимиты')).toContain('Kimi Pro');
+    writeFileSync(f.file,JSON.stringify({...f.read(),blocked:true}));
+    expect(await f.run('Используй GPT Personal')).toContain('недоступно');
+    expect(f.read().profiles.main.connectionId).toBe('id0');
+  } finally {f.cleanup();}
 });

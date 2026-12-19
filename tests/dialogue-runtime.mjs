@@ -113,11 +113,13 @@ test('complete current photo retains exact caption and bytes', async () => {
   const { createNativePhotoHandoff } = await load('pantheon-native-images.mjs');
   const handoff = createNativePhotoHandoff({ captions: ['  завтра?\n15:00'], factIndexes: [0], isOwnerCurrent: () => true });
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFUlEQVR42mOUOxHAgA0wMeAAg1MCAPaaAUaLEdgfAAAAAElFTkSuQmCC';
-  for (const bad of ['YWJj', data.slice(0,-8)]) {
-    handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data: bad }] });
+  const corrupt = Buffer.from(data, 'base64');
+  corrupt.fill(0, 41, 52); // intact header and IEND, damaged pixel stream
+  for (const bad of ['YWJj', data.slice(0,-8), corrupt.toString('base64')]) {
+    await handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data: bad }] });
     assert.throws(() => handoff.read());
   }
-  handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data }] });
+  await handoff.capture({ failedMediaCount: 0, imageFactIndexes: [0], images: [{ type: 'image', mimeType: 'image/png', data }] });
   assert.equal(handoff.read().attachments[0].content, data);
   assert.equal(handoff.read().message, '[Telegram photo caption]\n  завтра?\n15:00\n[/Telegram photo caption]');
 });

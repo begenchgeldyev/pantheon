@@ -15,13 +15,23 @@ def _import(names: str) -> tuple[str, str]:
 
 
 PATCHES = {
+    'primitives-Ped9kAI8.mjs': (
+        '868d0db9fa3fbebfeabc319d644043bee7170148c0b684bf59a710417da8674a',
+        ('\tsourcePromptPrefix: Type.Optional(Type.String()),',
+         '\tsourcePromptPrefix: Type.Optional(Type.String()),\n'
+         '\ttelegramInstructionId: Type.Optional(Type.String({ pattern: "^[1-9][0-9]{0,18}$" })),'),
+    ),
+    'input-provenance-D1LHo5Qj.mjs': (
+        '0a6b18ed0e20d493ee954fd2923efe728838481797a1d98021a8870447d2cf77',
+        ('\t\t"sourcePromptPrefix",', '\t\t"sourcePromptPrefix",\n\t\t"telegramInstructionId",'),
+    ),
     "agent-scope-config-fjA2T9Gz.mjs": (
         "c812cfc73f703de6f904a6de06216cbd5cca8c4596b69b002ff2ce37054d0e64",
-        ('import ', 'import { profileFor } from "./pantheon-agent-profiles.mjs";\nimport '),
+        ('import ', 'import { admissionProfile } from "./pantheon-agent-profiles.mjs";\nimport '),
         ('\tconst entry = resolveAgentEntry(cfg, id) ?? (!hasAgentRosterProperty(cfg)',
          '\tlet entry = resolveAgentEntry(cfg, id) ?? (!hasAgentRosterProperty(cfg)'),
         ('\tif (!entry) return;\n\tconst agentDefaults = cfg.agents?.defaults;',
-         '\tif (!entry) return;\n\tconst profile = profileFor(id, cfg);\n'
+         '\tif (!entry) return;\n\tconst profile = admissionProfile(id, cfg);\n'
          '\tif (profile) entry = { ...entry, model: { primary: `${profile.provider}/${profile.route}`, fallbacks: [] }, thinkingDefault: profile.effort };\n'
          '\tconst agentDefaults = cfg.agents?.defaults;'),
     ),
@@ -107,16 +117,18 @@ PATCHES = {
     ),
     "bot-message-B569oFnK.mjs": (
         "6ee0f386b91d8845f95e10416fc94b4255441a25f5c9208154e6fca8166c1e7e",
-        _import("telegramImages, telegramPhotoInput"),
+        ('import ', 'import { acceptsProfiles } from "./pantheon-agent-profiles.mjs";\n'
+         'import { telegramImages, telegramPhotoInput, originalTelegramMessage } from "./pantheon-native-images.mjs";\nimport '),
         ('\t\t...audioTranscribedMediaIndex !== void 0 ? { audioTranscribedMediaIndex } : {},',
          '\t\t...audioTranscribedMediaIndex !== void 0 ? { audioTranscribedMediaIndex, preflightTranscript } : {},'),
         ('\tconst ackReaction = resolveAckReaction(cfg, route.agentId, {',
          '''\tconst original = primaryCtx.update?.message;
     if (process.env.PANTHEON_PROFILE_FILE && original && route.agentId === "zeus" && !isGroup &&
-        !options?.spooledReplay && !(options?.bufferedMessages?.length > 1) && !options?.pantheonAlbumMessages &&
+        !options?.bufferedMessages?.length && !options?.pantheonAlbumMessages && originalTelegramMessage(original, msg) &&
         original.message_id === msg.message_id && cfg.commands?.ownerAllowFrom?.includes(`telegram:${original.from?.id}`)) {
         ctxPayload[Symbol.for("pantheon.telegram.origin")] = {
             account:route.accountId, session:route.sessionKey, message:original, transcript:bodyResult.preflightTranscript,
+            effective: state => acceptsProfiles(state, cfg),
             send: async (text, buttons) => String((await bot.api.sendMessage(original.chat.id, text, {
                 reply_markup:{inline_keyboard:buttons.map(button=>[button])}
             })).message_id)
@@ -126,6 +138,8 @@ PATCHES = {
         ('\tconst ctxPayload = await sessionRuntime.buildChannelInboundEventContext({',
          '\tconst photos = route.agentId === "zeus" && telegramImages({ cfg, route, messageId, message: msg, album: options?.pantheonAlbumMessages, buffered: bufferedMessages, media: currentMediaFacts });\n'
          '\tconst ctxPayload = await sessionRuntime.buildChannelInboundEventContext({'),
+        ('\t\t\t\tmedia: replyMediaFacts\n',
+         '\t\t\t\tmedia: photos ? replyMediaFacts.filter(fact => fact.kind !== "image" && !fact.contentType?.startsWith("image/")) : replyMediaFacts\n'),
         (
             "\t\tkind: media.kind,\n\t\ttranscribed: index !== void 0",
             "\t\tkind: media.kind,\n"
@@ -155,7 +169,7 @@ PATCHES = {
         ),
         (
             "\t\t...inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
-            "\t\t...photoInput ? { provenance: telegramPhotoTranscriptProvenance(inputProvenance) } : inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
+            "\t\t...photoInput ? { provenance: telegramPhotoTranscriptProvenance(inputProvenance, photoInput.messageId) } : inputProvenance && !isHeartbeat ? { provenance: inputProvenance } : {},",
         ),
         (
             "\tconst followupRun = {\n\t\tprompt: queuedBody,",
@@ -238,7 +252,11 @@ PATCHES = {
     "builtin-openclaw-4RNo5CR8.mjs": (
         "908ca851d3c7346cc91e1f24a35ba330f84f26e28c1f500cb231dd2b07b888b0",
         ('import ', 'import { profileOptions } from "./pantheon-agent-profiles.mjs";\n'
-         'import { createNativePhotoHandoff, isNativePhotoProvenance, isPhotoRequiredProvenance, unavailablePhotoNotice } from "./pantheon-native-images.mjs";\nimport '),
+         'import { createNativePhotoHandoff, isNativePhotoProvenance, isPhotoRequiredProvenance, photoReceiptTool, unavailablePhotoNotice } from "./pantheon-native-images.mjs";\nimport '),
+        ('\t\t\tlet boundTools = allTools;',
+         '\t\t\tconst receipt = photoReceiptTool(params.setup.sessionAgentId, attempt.inputProvenance, attempt.config);\n'
+         '\t\t\tif (receipt && allTools.some(tool => tool.name === "exec")) allTools.push(receipt);\n'
+         '\t\t\tlet boundTools = allTools;'),
         ('\t\treturn streamFn(model, context, providerOptions);',
          '\t\treturn streamFn(model, context, profileOptions(attempt, input.sessionAgentId, model, providerOptions));'),
         (
@@ -258,7 +276,8 @@ PATCHES = {
         ),
         (
             "\t\tconst reserveTokens = settingsManager.getCompactionReserveTokens();\n\t\tconst terminal = projectAgentRunAttemptTerminal(input.state.terminal);",
-            "\t\tattempt.pantheonPhotoHandoff?.capture(imageResult, attempt.skipPreparedUserTurnMessage ? void 0 : attempt.userTurnTranscriptRecorder);\n"
+            "\t\tawait attempt.pantheonPhotoHandoff?.capture(imageResult, attempt.skipPreparedUserTurnMessage ? void 0 : attempt.userTurnTranscriptRecorder);\n"
+            "\t\tattempt.pantheonImages = imageResult.images;\n"
             "\t\tif (!skipPromptSubmission && isNativePhotoProvenance(attempt.inputProvenance)) {\n"
             "\t\t\tconst recorded = await attempt.userTurnTranscriptRecorder?.resolveMessage();\n"
             "\t\t\tconst photoIndexes = (recorded ? readPersistedMediaFacts(recorded) ?? [] : []).flatMap((fact, index) => isImageMediaFact(fact) ? [index] : []);\n"
@@ -324,6 +343,7 @@ PATCHES = {
             '\t\t\t\t\t\tsourceTool: "sessions_send",\n\t\t\t\t\t\t...requesterIsSubagent',
             '\t\t\t\t\t\tsourceTool: "sessions_send",\n'
             '\t\t\t\t\t\t...photo ? { sourcePromptPrefix: photoCaptionStart } : {},\n'
+            '\t\t\t\t\t\t...photo?.instructionId ? { telegramInstructionId: photo.instructionId } : {},\n'
             '\t\t\t\t\t\t...requesterIsSubagent',
         ),
         (

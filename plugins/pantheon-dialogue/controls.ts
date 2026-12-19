@@ -15,7 +15,8 @@ type Button = { text:string; callback_data:string };
 export type Prompt = (text:string,buttons:Button[])=>Promise<string>;
 type TelegramMessage = { chat?:{type:string;id:number}; from?:{id:number;is_bot?:boolean}; message_id:number;
   text?:string; voice?:unknown; [k:string]:unknown };
-export type Origin = { message:TelegramMessage; transcript?:string; send:Prompt; account:string; session:string };
+type RegistryCheck = (state:State)=>boolean;
+export type Origin = { message:TelegramMessage; transcript?:string; send:Prompt; account:string; session:string; effective:RegistryCheck };
 
 export function originalCommand(m:TelegramMessage,owner:string,transcript?:string) {
   if(m.chat?.type!=='private'||String(m.chat.id)!==owner||String(m.from?.id)!==owner||m.from?.is_bot||
@@ -26,7 +27,9 @@ export function originalCommand(m:TelegramMessage,owner:string,transcript?:strin
   return m.text;
 }
 type Decision = { id:string; generation:string; prompt:string; expires:number; scope:string };
-type State = { version:1; revision:number; profiles:Record<Agent,Profile>; blocked?:boolean;
+type State = { version:1; revision:number; profiles:Record<Agent,Profile>; blocked?:boolean; switching?:boolean;
+  labels?:Record<string,string>;
+  removing?:Pick<Profile,'connectionId'|'generation'>;
   tracking:Record<string,'tracked'|'hidden'|'stopped'|'ignored'>; pending:Record<string,Decision>; seen:string[] };
 type Adapter = (op:'verify'|'remove', subject:Partial<Profile>)=>Promise<boolean>;
 const token = () => randomBytes(16).toString('hex');
@@ -128,9 +131,11 @@ export class Controls {
       if (!owner() || !isAbsolute(this.file) || !dir.isDirectory() || dir.mode&0o077 || dir.uid!==process.getuid?.()) return unavailable;
       fd=openSync(lock,'wx',0o600);
       const s:State=readPrivate(this.file);
-      if (s.version!==1 || !Number.isSafeInteger(s.revision) || !all.every(k=>s.profiles[k]?.connectionId)) return unavailable;
+      if (s.version!==1 || !Number.isSafeInteger(s.revision) || s.revision<1 || s.switching || s.removing || !all.every(k=>s.profiles[k]?.connectionId)) return unavailable;
       const rows=validate(this.inventory());
       s.tracking??=Object.fromEntries(rows.filter(r=>initial.includes(r.name)).map(r=>[r.id,'tracked']));
+      s.labels??={};
+      for (const row of rows) s.labels[row.id]=row.name;
       s.seen??=[]; s.pending??={};
       for (const [key,value] of Object.entries(s.pending)) if(value.expires<=Date.now())delete s.pending[key];
       return await fn(s,rows);
@@ -138,11 +143,12 @@ export class Controls {
     finally {if(fd!==undefined){closeSync(fd);unlinkSync(lock);}}
   }
 
-  async command(text:string,id:string,owner:()=>boolean,send:Prompt,limits:()=>Promise<string>) {
+  async command(text:string,id:string,owner:()=>boolean,send:Prompt,limits:()=>Promise<string>,effective?:RegistryCheck) {
     const intent=parse(text);
     if (!intent) return;
     return this.locked(owner,async(s,rows)=>{
       const {op,arg}=intent;
+      if(s.blocked && !['subscriptions','limits','catalog'].includes(op))return unavailable;
       const key=this.scope+':'+id;
       if(s.seen.includes(key)) return '';
       s.seen=[...s.seen.slice(-127),key];
@@ -156,10 +162,12 @@ export class Controls {
           const used=usage(s,r.id).map(k=>agents[k]).join(', ');
           return `${r.name} (${r.id}) · ${s.tracking[r.id]==='tracked'?'в лимитах':'скрыта'} · ${used||'не используется'}`;
         });
+        for(const [id,tracking] of Object.entries(s.tracking)) if(tracking==='tracked' && !rows.some(r=>r.id===id))
+          lines.push(`${s.labels?.[id]??id} · подключение недоступно`);
         for(const r of rows) if(!s.tracking[r.id]) lines.push(`Новое подключение: «Отслеживай ${r.name}» или «Игнорируй ${r.name}».`);
         return lines.join('\n').slice(0,3800)||'Нет подключений.';
       }
-      if(op==='switch') return this.switch(s,rows,arg,intent.cmd!,owner);
+      if(op==='switch') return this.switch(s,rows,arg,intent.cmd!,owner,effective);
       const matches=named(rows,arg);
       if(!matches.length && ['buy','track'].includes(op))return 'Нет подключения. Нужна серверная интеграция и авторизация у провайдера. Не отправляй ключ в чат.';
       if(matches.length!==1)return unknown;
@@ -186,7 +194,7 @@ export class Controls {
     });
   }
 
-  private async switch(s:State,rows:Connection[],arg:string,cmd:string,owner:()=>boolean) {
+  private async switch(s:State,rows:Connection[],arg:string,cmd:string,owner:()=>boolean,effective?:RegistryCheck) {
     const targets:Agent[]=/^(переведи сенеку|пусть сенека)/.test(cmd)?['seneca']:
       /^(переведи гермеса|пусть гермес)/.test(cmd)?['main']:/^(зевс|переведи зевса|пусть зевс)/.test(cmd)?['zeus']:all;
     const effort=arg.match(/(?:^| )(high|medium|low)$/)?.[1];
@@ -206,15 +214,25 @@ export class Controls {
       next.profiles[k]={connectionId:row.id,generation:row.generation,provider:m.provider,model:m.model,route:m.route,effort:level};
     }
     const verify=async()=>{
-      for(const k of targets) if(!await this.adapter('verify',next.profiles[k]))return false;
-      return owner();
+      for(const k of targets) if(!owner() || !await this.adapter('verify',next.profiles[k]))return false;
+      const current=validate(this.inventory());
+      return owner() && effective?.(next)===true && targets.every(k=>{
+        const p=next.profiles[k];
+        return current.some(r=>r.id===p.connectionId && r.generation===p.generation && r.models.some(m=>
+          m.model===p.model && m.route===p.route && m.provider===p.provider && m.images && m.tools && m.efforts.includes(p.effort)));
+      });
     };
     if(!await verify().catch(()=>false))return failed;
     next.revision++;
+    next.switching=true;
     publish(this.file,next);
     try {
-      if(JSON.stringify(readPrivate(this.file))===JSON.stringify(next) && await verify())
+      if(await verify() && JSON.stringify(readPrivate(this.file))===JSON.stringify(next)) {
+        delete next.switching;
+        publish(this.file,next);
+        if(JSON.stringify(readPrivate(this.file))!==JSON.stringify(next))throw Error();
         return targets.map(k=>`${agents[k]}: ${rows.find(r=>r.id===next.profiles[k].connectionId)!.name} · ${next.profiles[k].model} · ${next.profiles[k].effort}`).join('\n');
+      }
     } catch { /* restore the whole prior revision */ }
     s.revision=next.revision+1;
     publish(this.file,s);
@@ -229,11 +247,18 @@ export class Controls {
       delete s.pending[match[2]];
       publish(this.file,s);
       if(match[1]==='keep')return 'Подключение сохранено.';
-      if(!owner() || d.expires<=Date.now() || usage(s,d.id).length || s.tracking[d.id]!=='stopped' ||
-        !rows.some(r=>r.id===d.id && r.generation===d.generation))return stale;
+      if(s.blocked || !owner() || d.expires<=Date.now() || usage(s,d.id).length || s.tracking[d.id]!=='stopped' ||
+         !rows.some(r=>r.id===d.id && r.generation===d.generation))return stale;
+      s.removing={connectionId:d.id,generation:d.generation};
+      publish(this.file,s);
+      let ok=false;
+      try { if(owner())ok=await this.adapter('remove',s.removing); }
+      catch { /* reconcile below, never retry */ }
+      finally { delete s.removing;publish(this.file,s); }
       try {
-        const ok=await this.adapter('remove',{connectionId:d.id,generation:d.generation});
-        if(!validate(this.inventory()).some(r=>r.id===d.id) && ok)return 'Серверная авторизация удалена. Для возврата нужно подключиться заново.';
+        const remaining=validate(this.inventory()).find(r=>r.id===d.id);
+        if(!remaining && ok)return 'Серверная авторизация удалена. Для возврата нужно подключиться заново.';
+        if(remaining && remaining.generation!==d.generation)return 'Подключение изменилось. Удаление прежней авторизации не подтверждено.';
       } catch { /* no retry on timeout */ }
       return 'Удаление не подтверждено. Проверь «Подписки». Повторной попытки не было.';
     });
@@ -243,9 +268,14 @@ export class Controls {
 export function installedControls(scope:string) {
   const file=process.env.PANTHEON_PROFILE_FILE;
   if (!file) return;
-  return new Controls(file,()=>readPrivate(join(dirname(file),'connections.json')),async(op,subject)=>{
+  async function invoke(op:string,subject:Partial<Profile>) {
     const {stdout}=await promisify(execFile)(join(homedir(),'bin','pantheon-connection'),[op,JSON.stringify(subject)],
       {timeout:5000,killSignal:'SIGKILL',maxBuffer:4096,encoding:'utf8'});
     return stdout.trim()==='ok';
+  }
+  return new Controls(file,()=>readPrivate(join(dirname(file),'connections.json')),async(op,subject)=>{
+    const ok=await invoke(op,subject).catch(()=>false);
+    if(!ok && op==='remove')await invoke('inventory',{}).catch(()=>false);
+    return ok;
   },scope);
 }

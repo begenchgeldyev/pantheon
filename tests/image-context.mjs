@@ -25,6 +25,7 @@ test('only retained DM facts can supply pixels to the current instruction', t =>
   assert.equal(reply.photos.instructionId,'99');
   assert.equal(reply.photos.instruction,'Добавь в календарь');
   assert.deepEqual(reply.media,media);
+  assert.equal(turn(100,'Добавь в календарь новый созвон завтра в 15:00'),undefined);
   writeFileSync(path,'other');
-  assert.deepEqual(turn(100,'Добавь',43).photos.factIndexes,[]);
+  assert.deepEqual(turn(101,'Добавь',43).photos.factIndexes,[]);
 });

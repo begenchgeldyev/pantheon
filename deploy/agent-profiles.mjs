@@ -1,11 +1,10 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 
 const household = ['zeus', 'main', 'seneca'];
 const unavailable = () => { throw new Error('Профиль модели недоступен. Проверь «Модели» или «Подписки».'); };
 
-function snapshot() {
-  const file = process.env.PANTHEON_PROFILE_FILE;
+function readPrivate(file) {
   if (!file || !isAbsolute(file)) return unavailable();
   let fd;
   try {
@@ -19,7 +18,7 @@ function snapshot() {
 
 export function resolveProfile(state, agentId, registry) {
   if (!household.includes(agentId)) return;
-  if (state?.version !== 1 || !Number.isSafeInteger(state.revision) || state.revision < 1 || state.blocked) return unavailable();
+  if (state?.version !== 1 || !Number.isSafeInteger(state.revision) || state.revision < 1 || state.blocked || state.switching) return unavailable();
   for (const id of household) {
     const p = state.profiles?.[id];
     if (!p?.connectionId || !p.generation || !p.model || !/^pantheon-[a-z0-9.-]{1,90}$/.test(p.route) ||
@@ -36,7 +35,35 @@ export function resolveProfile(state, agentId, registry) {
 
 export function profileFor(agentId, cfg) {
   if (process.env.PANTHEON_PROFILE_FILE === undefined || !household.includes(agentId)) return;
-  return resolveProfile(snapshot(), agentId, cfg?.models?.providers);
+  const file = process.env.PANTHEON_PROFILE_FILE;
+  const state = readPrivate(file);
+  const p = resolveProfile(state, agentId, cfg?.models?.providers);
+  const rows = readPrivate(join(dirname(file), 'connections.json'));
+  if (!Array.isArray(rows) || state.tracking?.[p.connectionId] === 'stopped') return unavailable();
+  const matches = rows.filter(row => row.id === p.connectionId);
+  const aliases = rows.flatMap(row => row.models.filter(model => model.route === p.route));
+  const m = aliases[0];
+  if (matches.length !== 1 || matches[0].generation !== p.generation || aliases.length !== 1 ||
+      !matches[0].models.includes(m) || m.provider !== p.provider || m.model !== p.model ||
+      m.tools !== true || m.images !== true || !Array.isArray(m.efforts) || !m.efforts.includes(p.effort)) return unavailable();
+  return p;
+}
+
+// Validate the full candidate with the same registry checks as pinRun. Only
+// this dry run may inspect a fenced revision as if it were already published.
+export function acceptsProfiles(state, cfg) {
+  if (!cfg.models?.providers) return false;
+  try {
+    resolveProfile({...state, switching:false}, 'zeus', cfg.models.providers);
+    return true;
+  } catch { return false; }
+}
+
+// Channel admission also resolves agent config. Leave it usable for owner
+// recovery; pinRun and verifyAttempt still require a valid live snapshot.
+export function admissionProfile(agentId, cfg) {
+  try { return profileFor(agentId, cfg); }
+  catch { return {provider:'pantheon',route:'unavailable',effort:'high'}; }
 }
 
 export function pinRun(params, cfg) {
@@ -50,7 +77,7 @@ export function pinRun(params, cfg) {
 }
 
 export function verifyAttempt(profile, model, body) {
-  const active = resolveProfile(snapshot(), profile.agentId);
+  const active = profileFor(profile.agentId);
   if (!active || Object.keys(active).some(k => active[k] !== profile[k]) || model.provider !== profile.provider ||
       model.id !== profile.route || model.api !== 'openai-responses' || !model.reasoning || !model.input?.includes('image') ||
       body.model !== profile.route || body.reasoning?.effort !== profile.effort) return unavailable();
@@ -65,10 +92,22 @@ export function profileOptions(attempt, agentId, model, options) {
     const body = await options.onPayload?.(payload, resolved) ?? payload;
     if (profile) verifyAttempt(profile, model, body);
     if (Array.isArray(body.input)) {
-      const current = body.input.findLastIndex(item=>item.role === 'user');
+      // OpenClaw may append another user-role runtime context. Match the
+      // complete ordered set from this attempt, never role or prompt text alone.
+      const expected = handoff?.photoUnavailable ? [] : (attempt.pantheonImages ?? []).map(
+        image=>`data:${image.mimeType};base64,${image.data}`);
+      const current = expected.length ? body.input.findLastIndex(item=>{
+        if (item.role !== 'user' || !Array.isArray(item.content)) return false;
+        const images = item.content.filter(part=>part.type === 'input_image');
+        return images.length === expected.length && images.every((part,i)=>part.image_url === expected[i]);
+      }) : -1;
+      if (expected.length && current === -1) return unavailable();
+      const withoutImages = parts => parts.filter(part=>part.type !== 'input_image');
       body.input = body.input.map((item,index)=> {
+        if (item.type === 'function_call_output' && Array.isArray(item.output))
+          return {...item, output:withoutImages(item.output)};
         if (!Array.isArray(item.content) || (index === current && !handoff?.photoUnavailable)) return item;
-        return {...item, content:item.content.filter(part=>part.type !== 'input_image')};
+        return {...item, content:withoutImages(item.content)};
       });
     }
     if (handoff?.readOnly) {

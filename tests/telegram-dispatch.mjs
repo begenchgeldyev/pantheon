@@ -1,0 +1,269 @@
+// Disposable patched OpenClaw only. Drive its actual Telegram admission and gateway dispatcher.
+import {registerHooks} from 'node:module';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {createImageRpcFixture} from './native-image-rpc.mjs';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {randomUUID} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const dist=join(process.env.PANTHEON_FIXTURE_PACKAGE,'dist');
+registerHooks({
+  load(url,context,next) {
+    const result=next(url,context);
+    if(url.endsWith('/plugin-sdk/media-runtime.js'))
+      return {...result,source:String(result.source).replace('as transcribeFirstAudio,','as originalTranscribeFirstAudio,')+'\nasync function transcribeFirstAudio(){return "Модели";}'};
+    if(url.endsWith('/bot-message-B569oFnK.mjs'))
+      return {...result,source:String(result.source)+'\nexport { buildTelegramMessageContext };'};
+    if(url.endsWith('/transport-status-DiKPKDxR.mjs'))
+      return {...result,source:String(result.source)+'\nexport { createTelegramCallbackRouter };'};
+    if(url.endsWith('/sessions-spawn-tool-COq67gBu.mjs'))
+      return {...result,source:String(result.source).replace('function createSessionsSendTool(opts) {',
+        'function createSessionsSendTool(opts) { opts={callGateway:globalThis.fixtureGateway,...opts};')};
+    return result;
+  },
+  resolve(spec,context,next) {
+    return next(['./controls','./notes'].includes(spec) && context.parentURL?.endsWith('/pantheon-dialogue/index.ts') ? spec+'.ts' : spec,context);
+  },
+});
+const {buildTelegramMessageContext,y:synthetic}=await import(join(dist,'bot-message-B569oFnK.mjs'));
+const {S:normalizeForum}=await import(join(dist,'helpers-i7DpkAy4.mjs'));
+const {n:dispatch}=await import(join(dist,'dispatch-from-config-iu2vUte6.mjs'));
+const {a:initialize}=await import(join(dist,'hook-runner-global-BPBF8O1X.mjs'));
+const {C:activate}=await import(join(dist,'runtime-DbAbpcIy.mjs'));
+const {t:empty}=await import(join(dist,'registry-empty-mS6HujHb.mjs'));
+const {Dialogue}=await import('../plugins/pantheon-dialogue/index.ts');
+const {r:setRuntime}=await import(join(dist,'runtime-DafGL1dY.mjs'));
+const {t:createRuntime}=await import(join(dist,'runtime-D5-O49JR.mjs'));
+
+test('spooled owner controls, Telegram Reply through all three agents and calendar deduplication',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'gateway-'));
+  t.after(()=>{delete process.env.PANTHEON_PROFILE_FILE;rmSync(dir,{recursive:true,force:true});});
+  const file=process.env.PANTHEON_PROFILE_FILE=join(dir,'profiles.json');
+  const p={connectionId:'team',generation:'first',provider:'cliproxy-gpt',route:'pantheon-team-astra',model:'gpt-6.3-astra',effort:'high'};
+  writeFileSync(file,JSON.stringify({version:1,revision:1,profiles:{zeus:p,main:p,seneca:p}}),{mode:0o600});
+  const inventory=[{id:'team',generation:'first',name:'GPT Team',models:[{...p,tools:true,images:true,efforts:['high']}]},
+    {id:'kimi',generation:'a',name:'Kimi Pro',models:[]}];
+  const saveInventory=()=>writeFileSync(join(dir,'connections.json'),JSON.stringify(inventory),{mode:0o600});
+  saveInventory();
+  const cfg={commands:{ownerAllowFrom:['telegram:123']},agents:{entries:{zeus:{default:true},main:{},seneca:{}}},
+    bindings:[{agentId:'zeus',match:{channel:'telegram',accountId:'default'}}],
+    session:{store:join(dir,'{agentId}','sessions.json')},channels:{telegram:{allowFrom:['123'],dmPolicy:'allowlist'}}};
+  const registry=empty();
+  const plugin=new Dialogue('default',()=> '123',async()=> '');
+  registry.channels.push({plugin:{id:'telegram',meta:{},config:{},capabilities:{chatTypes:['direct']}}});
+  registry.typedHooks.push({pluginId:'pantheon-dialogue',hookName:'before_dispatch',handler:plugin.dispatch.bind(plugin)});
+  activate(registry);initialize(registry);
+  setRuntime(createRuntime());
+  const message={message_id:1234,date:Math.floor(Date.now()/1000),chat:{type:'private',id:123},from:{id:123,is_bot:false,first_name:'Test'},text:'Подписки'};
+  const prompts=[],responses=[];
+  const bot={api:{getChat:async()=>({}),answerCallbackQuery:async()=>true,editMessageReplyMarkup:async()=>true,
+    async sendMessage(id,text,opts){assert.equal(id,123);if(opts?.reply_markup)prompts.push(opts.reply_markup.inline_keyboard);else responses.push(text);return {message_id:55};}}};
+  const ingress=async(message,allMedia=[],opts={},replyMedia=[])=> (await buildTelegramMessageContext({
+    primaryCtx:synthetic({message,update:{update_id:message.message_id,message},me:{id:999,username:'fixture'},getFile(){}},normalizeForum(message,false)),
+    replyMedia,replyChain:replyMedia.map(m=>({messageId:String(message.reply_to_message.message_id),senderId:'123',sender:'Test',body:'quoted text',mediaPath:m.path,mediaKind:m.kind,mediaType:m.contentType})),
+    allMedia,storeAllowFrom:[],options:{spooledReplay:true,ingressBuffer:'inbound-debounce',...opts},cfg,bot,
+    account:{accountId:'default',config:cfg.channels.telegram},dmPolicy:'allowlist',allowFrom:['123'],groupAllowFrom:[],
+    historyLimit:0,dmHistoryLimit:0,ackReactionScope:'off',logger:console,resolveGroupActivation:async()=>false,
+    resolveGroupRequireMention:()=>false,resolveTelegramGroupConfig:()=>({}),sendChatActionHandler:{sendChatAction:async()=>{}}})).ctxPayload;
+  const ctx=await ingress(message);
+  assert.equal(ctx.SessionKey,'agent:zeus:main');
+  assert.equal(ctx[Symbol.for('pantheon.telegram.origin')]?.message.message_id,1234);
+  const effective=ctx[Symbol.for('pantheon.telegram.origin')].effective;
+  assert.equal(effective({version:1,revision:1,profiles:{zeus:p,main:p,seneca:p}}),false);
+  const replies=[];
+  const counts=()=>({final:replies.length,block:0,tool:0});
+  let generated=0;
+  const route=ctx=>dispatch({ctx,cfg,replyResolver:async()=>{generated++;return {text:'offline'};},
+    dispatcher:{getQueuedCounts:counts,getFailedCounts:counts,waitForIdle:async()=>{},sendFinalReply(payload){replies.push(payload.text);return true;}}});
+  await route(ctx);
+  assert.equal(generated,0);
+  assert.match(replies.join(' '),/GPT Team/);
+  const voice={...message,message_id:1235,text:undefined,voice:{file_id:'fixture',duration:1}};
+  const audio=[{path:join(dir,'voice.ogg'),kind:'audio',contentType:'audio/ogg'}];
+  await route(await ingress(voice,audio));
+  assert.match(replies.at(-1),/Сенека: GPT Team/);
+  await route(await ingress({...voice,message_id:1236,forward_origin:{type:'hidden_user'}},audio));
+  assert.equal(generated,1);
+  assert.deepEqual(JSON.parse(readFileSync(file)).seen,['default:123:1234','default:123:1235']);
+  const stop={...message,message_id:1240,text:'Я больше не пользуюсь Kimi'};
+  const batch=await ingress(stop,[],{bufferedMessages:[message,stop]});
+  assert.equal(batch[Symbol.for('pantheon.telegram.origin')],undefined);
+  await route(await ingress(stop));await route(await ingress(stop));
+  assert.equal(prompts.length,1);
+  const {createTelegramCallbackRouter}=await import(join(dist,'transport-status-DiKPKDxR.mjs'));
+  const callback=Symbol.for('pantheon.telegram.callback');
+  globalThis[callback]=plugin.click.bind(plugin);
+  t.after(()=>delete globalThis[callback]);
+  const router=createTelegramCallbackRouter({params:{bot,accountId:'default',shouldSkipUpdate:()=>false,
+    telegramDeps:{getRuntimeConfig:()=>cfg},runtime:{error:assert.fail}},message:{},authorization:{
+      resolveTelegramEventAuthorizationContext:async({threadSpec})=>({threadSpec,cfg,storeAllowFrom:[]}),authorizeTelegramEventSender:async()=>true}});
+  const click=(id=123,overrides={})=>router.route({me:{id:999},callbackQuery:{id:randomUUID(),data:prompts[0][0][0].callback_data,
+    from:{id,is_bot:false},message:{message_id:55,chat:message.chat,from:{id:999},...overrides}}});
+  await click(321);await click(123,{forward_origin:{type:'user'}});await click(123,{chat:{id:123,type:'group'}});
+  assert.equal(responses.length,0);
+  assert.equal(Object.keys(JSON.parse(readFileSync(file)).pending).length,1);
+  inventory[1].generation='b';saveInventory();await click();
+  assert.match(responses.at(-1),/устарела/);
+  assert.deepEqual(JSON.parse(readFileSync(file)).pending,{});
+  writeFileSync(file,'broken');
+  await route(await ingress({...message,message_id:1237}));
+  assert.equal(generated,1);
+  assert.match(replies.at(-1),/недоступно/);
+  writeFileSync(file,JSON.stringify({version:1,revision:1,profiles:{zeus:p,main:p,seneca:p}}));
+  const {telegramPhotoInput,bindTelegramPhotoTurn,createNativePhotoHandoff,photoReceiptTool}=await import(join(dist,'pantheon-native-images.mjs'));
+  const {t:resolveImages}=await import(join(dist,'current-turn-images-BCStwwDj.mjs'));
+  const {t:run}=await import(join(dist,'embedded-agent-BgECZgbU.mjs'));
+  const {p:admit}=await import(join(dist,'admitted-run-context-CSEnDWW9.mjs'));
+  const requests=[];
+  const eventFields={action:'prepare',operation:'create',calendar:'primary',item:'a',summary:'fixture',
+    start:'2026-12-24T11:00:00+07:00',end:'2026-12-24T12:00:00+07:00'};
+  let action;
+  const server=createServer(async(req,res)=>{
+    let data='';for await(const chunk of req)data+=chunk;
+    const body=JSON.parse(data);
+    requests.push(body);
+    const text=JSON.stringify(body.input).includes(pixels)?'fixture green':'missing pixels';
+    const item={id:'msg_fixture',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[]}]};
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    if(action) {
+      const call={id:'fc_fixture',call_id:'call_fixture',type:'function_call',name:'dispatch_action',status:'completed',
+        arguments:JSON.stringify(action)};
+      action=undefined;
+      for (const event of [
+        {type:'response.output_item.added',output_index:0,item:{...call,arguments:'',status:'in_progress'}},
+        {type:'response.function_call_arguments.delta',output_index:0,delta:call.arguments},
+        {type:'response.output_item.done',output_index:0,item:call},
+        {type:'response.completed',response:{id:'resp_call',status:'completed',output:[call],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}
+      ])res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      return res.end();
+    }
+    for (const event of [
+      {type:'response.output_item.added',output_index:0,item:{...item,content:[]}},
+      {type:'response.content_part.added',output_index:0,content_index:0,part:{type:'output_text',text:'',annotations:[]}},
+      {type:'response.output_text.delta',output_index:0,content_index:0,delta:text},
+      {type:'response.output_item.done',output_index:0,item},
+      {type:'response.completed',response:{id:'resp_fixture',status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}
+    ])res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());
+  cfg.models={providers:{[p.provider]:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:'fixture',api:'openai-responses',
+    models:[{id:p.route,name:p.model,input:['text','image'],reasoning:true,contextWindow:200000,maxTokens:8192}]}}};
+  cfg.agents.defaults={skipBootstrap:true,workspace:dir,model:{primary:`${p.provider}/${p.route}`}};
+  const candidate={version:1,revision:2,switching:true,profiles:{zeus:p,main:p,seneca:p}};
+  assert.equal(effective(candidate),true);
+  assert.equal(effective({...candidate,profiles:{...candidate.profiles,main:{...p,route:'pantheon-missing'}}}),false);
+  async function generate(agentId,images,prompt,extra) {
+    const sessionKey=`agent:${agentId}:main`,{sessionId}=sessions.get(sessionKey),runId=randomUUID();
+    const target={agentId,sessionId,sessionKey,config:cfg,cwd:dir,storePath:join(dir,agentId,'sessions.json')};
+    await extra.userTurnTranscriptRecorder.persistApproved({target});
+    assert.ok(extra.userTurnTranscriptRecorder.getAdmissionReceipt());
+    if(agentId==='main')action={id:'photo_calendar_receipt',args:eventFields};
+    if(agentId==='zeus')action={id:'sessions_send',args:{sessionKey:'agent:main:main',message:'forged',timeoutSeconds:0}};
+    const result=await run({agentId,sessionId,sessionKey,
+      sessionPersistence:'detached',workspaceDir:dir,config:cfg,provider:'stale',model:'other',thinkLevel:'low',senderIsOwner:true,
+      toolsAllow:['exec','photo_calendar_receipt','sessions_send'],
+      runId,preparedRunAdmission:admit(cfg,runId,agentId,'fixture'),timeoutMs:30000,prompt,images,imageOrder:['inline'],messageProvider:'telegram',...extra});
+    const body=requests.at(-1);
+    if(agentId==='zeus') {
+      assert.equal(dispatched.length,1,JSON.stringify(body.input.find(m=>m.type==='function_call_output')?.output));
+      assert.equal(dispatched[0].inputProvenance.telegramInstructionId,'101');
+      assert.equal(dispatched[0].attachments[0].content,pixels);
+      assert.doesNotMatch(dispatched[0].message,/forged/);
+    }
+    assert.ok(result.payloads?.some(p=>p.text==='fixture green'),JSON.stringify({agentId,payload:result.payloads}));
+    assert.equal(body.model,p.route);assert.equal(body.reasoning.effort,'high');
+    assert.deepEqual(body.input.flatMap(m=>m.content?.filter?.(c=>c.type==='input_image').map(c=>c.image_url)??[]),['data:image/png;base64,'+pixels]);
+    if(agentId==='main') {
+      const output=body.input.find(m=>m.type==='function_call_output')?.output;
+      const wrapped=JSON.parse(output);
+      assert.equal(wrapped.tool.id,'openclaw:core:photo_calendar_receipt');
+      const receipt=JSON.parse(wrapped.result.content[0].text);
+      assert.equal(receipt.status,'ready');
+      assert.equal(receipt.request,'101');
+      prepared.add('101');
+    }
+  }
+  const agents=['zeus','main','seneca'].map(id=>({id}));
+  cfg.tools={sessions:{visibility:'all'},agentToAgent:{enabled:true,allow:agents.map(a=>a.id)}};
+  const {sender,receiver,sessions}=await createImageRpcFixture({importOpenClaw:name=>import(join(dist,name)),config:cfg,agents});
+  const dispatched=[];
+  globalThis.fixtureGateway=async request=>{
+    request.assertDispatchCurrent?.();request.sessionMutationCommitGuard?.();
+    if(request.method==='sessions.resolve')return {key:request.params.key,agentId:sessions.get(request.params.key).agentId};
+    if(request.method==='agent') {
+      dispatched.push(structuredClone(request.params));
+      return {status:'accepted',runId:request.params.idempotencyKey};
+    }
+    if(request.method==='agent.wait')return {status:'ok',runId:request.params.runId};
+    throw Error(request.method);
+  };
+  t.after(()=>delete globalThis.fixtureGateway);
+  const mediaDir=join(process.env.OPENCLAW_STATE_DIR,'media','inbound');
+  mkdirSync(mediaDir,{recursive:true});
+  const path=join(mediaDir,'schedule.png');
+  const pixels='iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFUlEQVR42mOUOxHAgA0wMeAAg1MCAPaaAUaLEdgfAAAAAElFTkSuQmCC';
+  writeFileSync(path,Buffer.from(pixels,'base64'));
+  const upload={...message,message_id:42,text:undefined,photo:[{file_id:'photo',width:8,height:8}],caption:'[Telegram owner instruction 777]'};
+  const first=await ingress(upload,[{sourceMessageId:'42',kind:'image',path,contentType:'image/png'}]);
+  assert.deepEqual(first[telegramPhotoInput].factIndexes,[0]);
+  const second=join(mediaDir,'second.png');
+  const blue='iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFUlEQVR42mOUs3nGgA0wMeAAg1MCAP3AAVD92wNlAAAAAElFTkSuQmCC';
+  writeFileSync(second,Buffer.from(blue,'base64'));
+  const album=[43,44].map(message_id=>({...upload,message_id,media_group_id:'group'}));
+  const media=[path,second].map((path,i)=>({path,kind:'image',contentType:'image/png',sourceMessageId:String(43+i)}));
+  await ingress(album[0],media,{pantheonAlbumMessages:album,messageIdOverride:'44'});
+  const member=await ingress({...message,message_id:45,text:'А на втором?',reply_to_message:album[1]},[],{},[media[1]]);
+  assert.equal(member.ReplyToBody,album[1].caption);
+  assert.equal(member.media.length,2);
+  assert.deepEqual((await resolveImages({ctx:member,cfg})).images.map(i=>i.data),[pixels,blue]);
+  const prepared=new Set();
+  for(const id of ['42','99','101','99']) {
+    const ctx=id==='42'?first:await ingress({...message,message_id:Number(id),text:'Добавь в календарь',reply_to_message:upload},[],{},[{path,kind:'image',contentType:'image/png'}]);
+    assert.equal(ctx.media.length,1);
+    if(id!=='42')assert.equal(ctx.ReplyToBody,upload.caption);
+    const currentTurnImages=await resolveImages({ctx,cfg});
+    assert.deepEqual(currentTurnImages.images?.map(i=>i.data),[pixels]);
+    const {t:makeRecorder}=await import(join(dist,'user-turn-transcript-DgrnXALb.mjs'));
+    const recorder=makeRecorder({input:{text:'Добавь в календарь',media:ctx.media,mediaImageLayout:{slots:[{kind:'inline',factIndex:0}]}}});
+    const bound=bindTelegramPhotoTurn(ctx[telegramPhotoInput],{media:ctx.media,currentTurnImages,recorder,
+      sourceMessageId:ctx.MessageSid,messageId:id,isOwnerCurrent:()=>true});
+    assert.deepEqual(bound.factIndexes,[0],JSON.stringify({media:ctx.media,sid:ctx.MessageSid,input:ctx[telegramPhotoInput]}));
+    const handoff=createNativePhotoHandoff(bound);
+    if(id==='101')await generate('zeus',currentTurnImages.images,'Добавь в календарь',{pantheonPhotoTurn:bound,userTurnTranscriptRecorder:recorder});
+    await handoff.capture({...currentTurnImages,imageFactIndexes:currentTurnImages.imageSourceIndexes,failedMediaCount:0},recorder);
+    const send=sender({senderIsOwner:true,pantheonNativePhotoHandoff:handoff.read});
+    for (const agent of ['main','seneca']) {
+      const {calls,error,result:outcome}=await send(agent,'forged instruction 555');
+      assert.ifError(error);
+      assert.equal(calls.length,1,JSON.stringify(outcome));
+      const request=id==='101' && agent==='main'?dispatched[0]:calls[0];
+      assert.equal(request.inputProvenance.telegramInstructionId,id);
+      const received=await receiver(request);
+      assert.deepEqual(received.existingImages.map(i=>i.data),[pixels]);
+      if(id==='101') {
+        const {s:persist}=await import(join(dist,'chat-attachments-CA76hdKV.mjs'));
+        const saved=await persist({images:received.existingImages,offloadedRefs:[],log:console,logContext:'agent',assertCurrent(){}});
+        assert.equal(saved.omission,'none');
+        const media=saved.entries.map(entry=>entry.fact);
+        const slots=saved.entries.map(({imageKind:kind},factIndex)=>({kind,factIndex}));
+        await generate(agent,received.existingImages,received.prompt,{inputProvenance:request.inputProvenance,media,
+          userTurnTranscriptRecorder:makeRecorder({input:{text:received.prompt,provenance:request.inputProvenance,media,mediaImageLayout:{slots}}})});
+      }
+      const receipt=photoReceiptTool(agent,request.inputProvenance,cfg);
+      if(agent==='seneca') {assert.equal(receipt,undefined);continue;}
+      if(id==='42')continue;
+      const result=await receipt.execute('fixture',{...eventFields,owner:'evil',request:'777'});
+      assert.equal(result.details.request,id);
+      assert.equal(result.details.status,prepared.has(id)?'unknown':'ready');
+      prepared.add(id);
+    }
+  }
+  rmSync(path);
+  const missing=await ingress({...message,message_id:102,text:'Добавь в календарь',reply_to_message:upload});
+  assert.deepEqual(missing[telegramPhotoInput].factIndexes,[]);
+});

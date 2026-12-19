@@ -18,7 +18,8 @@ export function photoContext({dir, account, owner, message, messageId, current, 
   const path = join(dir, `photos-${digest(JSON.stringify([account,owner]))}.json`);
   const reply = message.reply_to_message;
   const text = message.text ?? '';
-  const followup = /(?:внизу|наверху|сверху|слева|справа|на (?:перв|втор|трет)|второе|на (?:этом |той )?(?:фото|снимке|скрине|картинке)|что там написано|добавь (?:это )?в календарь)/iu.test(text);
+  const reference = text.trim().replace(/[.?!]+$/, '').trim();
+  const followup = /^(?:а )?(?:(?:что |что там |посмотри )?(?:внизу|наверху|сверху|слева|справа|на (?:первом|втором|третьем)|второе|на (?:этом |той )?(?:фото|снимке|скрине|картинке))|что там написано|добавь (?:это )?в календарь)$/iu.test(reference);
   const missing = {photos:{captions:[''],messageIds:[],factIndexes:[]},media:[]};
   let state = {groups:[]};
   try {
@@ -47,7 +48,7 @@ export function photoContext({dir, account, owner, message, messageId, current, 
     if (!group || media.length || !text || message.forward_origin || message.external_reply ||
         (reply && String(reply.chat?.id) !== owner)) {
       if (state.active) save(null);
-      return target || replyImage || (followup && !media.length && !/^(?:добавь (?:это )?в календарь)/iu.test(text)) ? missing : undefined;
+      return target || replyImage || (followup && !media.length) ? missing : undefined;
     }
     if (!group.media.every((f,i)=>fingerprint(f.path) === group.hashes[i])) return missing;
     save(group.id);

@@ -6,12 +6,15 @@ import {join} from 'node:path';
 import {profileFor, pinRun, verifyAttempt, profileOptions} from '../deploy/agent-profiles.mjs';
 
 test('outgoing projection omits unrelated history and denies tools on incomplete media',async()=>{
-  const image={type:'input_image',image_url:'fixture'};
-  const body={input:[{role:'user',content:[image]}, {role:'user',content:[image]}],tools:[{}]};
-  const project = handoff => profileOptions({pantheonPhotoHandoff:handoff},'zeus',{},{}).onPayload(structuredClone(body));
+  const image={type:'input_image',image_url:'data:image/png;base64,fixture'};
+  const body={input:[{role:'user',content:[image]}, {role:'user',content:[image]},
+    {role:'user',content:[{type:'input_text',text:'runtime context'}]},
+    {type:'function_call_output',output:[image,{type:'input_text',text:'kept'}]}],tools:[{}]};
+  const project = handoff => profileOptions({pantheonPhotoHandoff:handoff,pantheonImages:[{mimeType:'image/png',data:'fixture'}]},'zeus',{},{}).onPayload(structuredClone(body));
   const ok=await project({photoUnavailable:false,readOnly:false});
   assert.deepEqual(ok.input[0].content,[]);
   assert.deepEqual(ok.input[1].content,[image]);
+  assert.deepEqual(ok.input[3].output,[{type:'input_text',text:'kept'}]);
   const missing=await project({photoUnavailable:true,readOnly:true});
   assert.deepEqual(missing.input[1].content,[]);
   assert.deepEqual(missing.tools,[]);
@@ -24,6 +27,10 @@ test('existing session and fork use the verified route, even with stale session 
   const p = {connectionId:'team', generation:'v1', model:'gpt-6.3-astra', route:'pantheon-team-astra',provider:'cliproxy-gpt',effort:'high'};
   const state = {version:1, revision:1, profiles:{zeus:p,main:p,seneca:p}};
   const save = () => writeFileSync(file, JSON.stringify(state), {mode:0o600});
+  const inventory = (generation) => writeFileSync(join(dir,'connections.json'), JSON.stringify([
+    {id:'team',generation,models:[{...p,tools:true,images:true,efforts:['high']}]}
+  ]), {mode:0o600});
+  inventory('v1');
   save();
   const model = {id:p.route,provider:p.provider,api:'openai-responses',input:['text','image'],reasoning:true};
   const cfg = {agents:{entries:{zeus:{},main:{},seneca:{}}}, models:{providers:{[p.provider]:{api:model.api,models:[model]}}}};
@@ -38,6 +45,13 @@ test('existing session and fork use the verified route, even with stale session 
   const profile = profileFor('zeus',cfg);
   const body = {model:p.route,reasoning:{effort:'high'}};
   verifyAttempt(profile, model, body);
+  inventory('v2');
+  assert.throws(()=>pinRun({agentId:'zeus'},cfg));
+  assert.throws(()=>verifyAttempt(profile,model,body));
+  inventory('v1');
+  state.switching=true; save();
+  assert.throws(()=>pinRun({agentId:'zeus'},cfg));
+  delete state.switching; save();
   for(const request of [{...body,model:'other'}, {...body,reasoning:{effort:'low'}}])
     assert.throws(()=>verifyAttempt(profile, model, request));
   state.revision++; save();
