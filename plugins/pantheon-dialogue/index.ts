@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import type { OpenClawPluginApi, OpenClawPluginDefinition } from 'openclaw/plugin-sdk/plugin-entry';
+import { Notes, type Fork } from './notes';
 
 const route = 'agent:zeus:main';
 const unavailable = 'Лимиты сейчас недоступны.';
@@ -55,8 +56,13 @@ function formatLimits(raw: string) {
 
 export class Dialogue {
   private readonly recent = new Set<string>();
+  private readonly notes?: Notes;
+  private currentOwner = '';
 
-  constructor(private account: string, private owner: () => string, private read: () => Promise<string>) {}
+  constructor(private account: string, private owner: () => string, private read: () => Promise<string>,
+              fork?: Fork, now = Date.now) {
+    if (fork) this.notes = new Notes(fork, now);
+  }
 
   private identity() {
     try { return this.owner(); } catch { return ''; }
@@ -67,15 +73,24 @@ export class Dialogue {
         event.isGroup !== false || !event.messageId || (ctx.messageId && ctx.messageId !== event.messageId) ||
         (event.channel && event.channel !== ctx.channelId) || (event.sessionKey && event.sessionKey !== route)) return;
     const owner = this.identity();
+    if (this.currentOwner !== owner) {
+      this.notes?.clear();
+      this.currentOwner = owner;
+    }
     if (!/^[1-9]\d{0,18}$/.test(owner) || ctx.senderId !== owner || ctx.conversationId !== owner ||
         (event.senderId && event.senderId !== owner)) return;
     const key = owner + ':' + event.messageId;
     if (this.recent.has(key)) return { handled: true };
-    if (!commands.has(event.content.trim().toLowerCase())) return;
+    const command = event.content.trim().toLowerCase();
+    const quota = commands.has(command);
+    if (!quota && !this.notes?.accepts(command)) return;
     this.recent.add(key);
     if (this.recent.size > 512) this.recent.delete(this.recent.values().next().value!);
-    let text: string;
-    try { text = formatLimits(await this.read()); } catch { text = unavailable; }
+    let text: string | undefined;
+    if (quota) {
+      try { text = formatLimits(await this.read()); } catch { text = unavailable; }
+    } else text = await this.notes?.capture(command, event.content, event.body);
+    if (!text) return { handled: true };
     return owner === this.identity() ? { handled: true, text } : { handled: true };
   }
 }
@@ -86,7 +101,7 @@ export default {
   register(api: OpenClawPluginApi) {
     const account = api.pluginConfig?.account;
     if (typeof account !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(account)) return;
-    const plugin = new Dialogue(account, ownerChat, limits);
+    const plugin = new Dialogue(account, ownerChat, limits, request => api.runtime.subagent.forkSession(request));
     api.on('before_dispatch', (event, ctx) => plugin.dispatch(event, ctx), { priority: 9000 });
   },
 } satisfies OpenClawPluginDefinition;
