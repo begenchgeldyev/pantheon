@@ -1,0 +1,59 @@
+// Only point this at a disposable, offline installation of the pinned package.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const load = name => import(pathToFileURL(resolve(process.env.PANTHEON_FIXTURE_PACKAGE, 'dist', name)));
+const { f: silent, u: continuation } = await load('sdk-B0aTjN8h.mjs');
+
+function turn(name, wrapped, target = 'main') {
+  const handoff = name === 'sessions_send';
+  const args = handoff ? { sessionKey: `agent:${target}:main`, timeoutSeconds: 0, message: 'fixture' }
+    : { action: 'send', channel: 'telegram', target: '123', message: 'fixture' };
+  const id = `openclaw:core:${name}`;
+  const toolName = wrapped ? 'dispatch_action' : name;
+  const call = { type: 'toolCall', id: 'one', name: toolName, arguments: wrapped ? { id, args } : args };
+  const receipt = handoff ? { status: 'accepted', runId: 'fixture' } : { ok: true, messageId: '42', chatId: '123' };
+  const details = wrapped ? { tool: { name, id }, result: { content: [{ type: 'text', text: JSON.stringify(receipt) }] } } : receipt;
+  const result = { role: 'toolResult', toolCallId: 'one', toolName, details, isError: false };
+  const final = { role: 'assistant', content: [{ type: 'text', text: 'NO_REPLY' }], stopReason: 'stop' };
+  const batch = { role: 'assistant', content: [call], stopReason: 'toolUse' };
+  const attempt = {
+    messagesSnapshot: [{ role: 'user', content: 'fixture' }, batch, result, final], currentAttemptAssistant: final,
+    toolMetas: [{ toolCallId: 'one', toolName }], terminal: { kind: 'completed' },
+    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 }, replayMetadata: { hadPotentialSideEffects: true },
+  };
+  return { params: { attempt, payloadCount: 0, executionContract: 'strict-agentic', allowEmptyStopContinuation: true,
+    terminalReplyExpectation: 'required' }, final, result, batch, call };
+}
+
+for (const [name, wrapped, target] of [['sessions_send', true, 'main'], ['sessions_send', false, 'seneca'], ['message', false], ['message', true]]) {
+  test(`intentional ${name} silence, wrapped=${wrapped}`, () => {
+    const { params } = turn(name, wrapped, target);
+    assert.equal(continuation(params), null);
+    assert.equal(silent(params), true);
+  });
+}
+
+test('ordinary failures, missing evidence and unrelated calls keep upstream recovery', () => {
+  for (const change of [
+    ({ result }) => { result.details.status = 'timeout'; },
+    ({ result }) => { result.isError = true; },
+    ({ result }) => { result.details = {}; },
+    ({ final }) => { final.content[0].text = ''; },
+    ({ call }) => { call.arguments.sessionKey = 'agent:unrelated:main'; },
+  ]) {
+    const fixture = turn('sessions_send', false);
+    change(fixture);
+    assert.equal(silent(fixture.params), false);
+    assert.match(continuation(fixture.params), /completed its tool calls/);
+  }
+  const wrong = turn('message', false);
+  wrong.result.toolCallId = 'other';
+  assert.equal(silent(wrong.params), false);
+  const stale = turn('sessions_send', true);
+  stale.params.attempt.messagesSnapshot.splice(2, 0, { role: 'user', content: 'new request' });
+  assert.equal(silent(stale.params), false);
+  assert.equal(silent(turn('read', false).params), false);
+});

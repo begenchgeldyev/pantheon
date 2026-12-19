@@ -1,6 +1,40 @@
 import { isAbsolute } from 'node:path';
 import { s as buildInterSessionPromptContext } from './input-provenance-D1LHo5Qj.mjs';
 
+// Match only the last settled call, not another success elsewhere in the session.
+export function intentionalSilence(attempt) {
+  const { currentAttemptAssistant: final, messagesSnapshot: history, itemLifecycle: lifecycle } = attempt;
+  if (final?.stopReason !== 'stop' || !Array.isArray(history) || !Array.isArray(final.content) ||
+      final.content.filter(b => b.type === 'text').map(b => b.text).join('').trim() !== 'NO_REPLY' ||
+      final.content.some(b => !['text', 'thinking'].includes(b.type)) || attempt.lastToolError ||
+      !lifecycle?.startedCount || lifecycle.completedCount !== lifecycle.startedCount || lifecycle.activeCount) return false;
+  const messages = history.slice(history.findLastIndex(m => m.role === 'user') + 1)
+    .filter(m => m.role === 'assistant' || m.role === 'toolResult');
+  const [batch, result, end] = messages.slice(-3);
+  if (end?.role !== 'assistant' || end.stopReason !== 'stop' || !Array.isArray(end.content) ||
+      end.content.filter(b => b.type === 'text').map(b => b.text).join('').trim() !== 'NO_REPLY' ||
+      batch?.role !== 'assistant' || batch.stopReason !== 'toolUse' || !Array.isArray(batch.content) ||
+      result?.role !== 'toolResult' || result.isError !== false) return false;
+  const calls = batch.content.filter(b => b.type === 'toolCall');
+  const call = calls[0];
+  if (calls.length !== 1 || !call.id || call.id !== result.toolCallId || call.name !== result.toolName ||
+      !attempt.toolMetas?.some(m => m.toolCallId === call.id && m.toolName === call.name && !m.isError && !m.asyncStarted)) return false;
+  const wrapped = call.name === 'dispatch_action';
+  const name = wrapped ? result.details?.tool?.name : call.name;
+  const args = wrapped ? call.arguments?.args : call.arguments;
+  if (!args || (wrapped && (call.arguments.id !== `openclaw:core:${name}` || result.details.tool.id !== call.arguments.id))) return false;
+  const envelope = wrapped ? result.details.result : result;
+  if (!envelope || envelope.isError || envelope.error) return false;
+  let receipt = envelope.details;
+  if (!receipt || !('status' in Object(receipt) || 'ok' in Object(receipt))) {
+    try { receipt = JSON.parse(envelope.content?.[0]?.text); } catch { return false; }
+  }
+  if (!receipt || receipt.error || receipt.ok === false || receipt.success === false) return false;
+  if (name === 'sessions_send') return !!photoTargetAgent(args.sessionKey) && args.timeoutSeconds === 0 && receipt.status === 'accepted';
+  return name === 'message' && args.action === 'send' && args.channel === 'telegram' && receipt.ok === true &&
+    !!receipt.messageId && !!receipt.chatId && String(receipt.chatId) === String(args.target).replace(/^telegram:/, '');
+}
+
 export const telegramPhotoInput = Symbol('pantheon.telegramPhotoInput');
 export const unavailablePhotoNotice = 'The current Telegram photos are unavailable or incomplete. Do not act on the caption alone; ask the user to resend the photos.';
 export const photoTargetAgent = (key) => {

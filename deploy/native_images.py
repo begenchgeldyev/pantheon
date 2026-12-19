@@ -13,6 +13,19 @@ def _import(names: str) -> tuple[str, str]:
 
 
 PATCHES = {
+    "sdk-B0aTjN8h.mjs": (
+        "3b066c6319ff2113985e13836b99e26f1f8efe5f3972ba9b44338f7b730ca125",
+        _import("intentionalSilence"),
+        (
+            '\treturn completion.outcome === "silent" && !shouldSkipNonVisibleTurnRetry({',
+            '\treturn (completion.outcome === "silent" || assistant.silent && intentionalSilence(params.attempt)) && !shouldSkipNonVisibleTurnRetry({',
+        ),
+        (
+            '\treturn allToolsProvenSettled && failedToolNames.size > 0 ?',
+            '\tif (assistantState.silent && assistantState.nonVisibleEligibleForSilentReply && intentionalSilence(attempt)) return null;\n'
+            '\treturn allToolsProvenSettled && failedToolNames.size > 0 ?',
+        ),
+    ),
     "images-BCeXIEbB.mjs": (
         "a11ded4f540bacbc2dcbbffc553aa8e7c84558e150c914512477193253ef3eed",
         (
