@@ -18,6 +18,8 @@ registerHooks({
       return {...result,source:String(result.source).replace('as transcribeFirstAudio,','as originalTranscribeFirstAudio,')+'\nasync function transcribeFirstAudio(){return "Модели";}'};
     if(url.endsWith('/bot-message-B569oFnK.mjs'))
       return {...result,source:String(result.source)+'\nexport { buildTelegramMessageContext };'};
+    if(url.endsWith('/agent-runner-run-3xhrTB12.mjs'))
+      return {...result,source:String(result.source)+'\nexport { prepareReplyAgentPayloads, resolveFollowupDeliveryDecision };'};
     if(url.endsWith('/transport-status-DiKPKDxR.mjs'))
       return {...result,source:String(result.source)+'\nexport { createTelegramCallbackRouter };'};
     if(url.endsWith('/sessions-spawn-tool-COq67gBu.mjs'))
@@ -38,6 +40,36 @@ const {t:empty}=await import(join(dist,'registry-empty-mS6HujHb.mjs'));
 const {Dialogue}=await import('../plugins/pantheon-dialogue/index.ts');
 const {r:setRuntime}=await import(join(dist,'runtime-DafGL1dY.mjs'));
 const {t:createRuntime}=await import(join(dist,'runtime-D5-O49JR.mjs'));
+
+// The embedded SDK can finish silently while the outer Telegram runner still
+// creates an interactive failure. Exercise both immediate and queued decisions.
+async function repliesFor(result) {
+  const {prepareReplyAgentPayloads,resolveFollowupDeliveryDecision}=await import(join(dist,'agent-runner-run-3xhrTB12.mjs'));
+  const {t:stateKey}=await import(join(dist,'reply-operation-run-state-BQata21S.mjs'));
+  const queued={originatingChannel:'telegram',originatingChatType:'direct',originatingTo:'123',
+    run:{agentId:'zeus',messageProvider:'telegram',terminalReplyExpectation:'required',verboseLevelOverride:'off'}};
+  const accounting={runResult:result,payloadArray:result.payloads??[],configuredFallbackModel:{},sessionModel:{},fallbackAttempts:[],fallbackTransition:{}};
+  const signals=[],state={};
+  const immediate=await prepareReplyAgentPayloads({accounting,context:{cfg:{},followupRun:queued,execution:{status:'ok'},
+    sessionCtx:{ChatType:'direct',OriginatingChannel:'telegram',OriginatingTo:'123'},replyToChannel:'telegram',
+    typingSignals:{signalRunStart(){}},replyMediaContext:{normalizePayload:p=>p},returnWithQueuedFollowupDrain:p=>p,
+    replyOperation:{retainFailureUntilComplete(){},fail(kind){signals.push(kind);}},
+    opts:{[stateKey]:state,onObservedReplyDelivery(){signals.push('observed');},onDeliberateSilentTerminalReply(){signals.push('silent');}}}});
+  const followup=await resolveFollowupDeliveryDecision({accounting,turn:{config:{},queued,session:{current(){}}},
+    execution:{outcome:{kind:'completed',result}}});
+  return {immediate:immediate.guardedReplyPayloads??[immediate.value].filter(Boolean),signals,followup,completion:state.replyCompletion};
+}
+
+test('a silent token or generic silent fallback alone cannot excuse a missing Telegram reply',async()=>{
+  for(const meta of [{},{terminalReplyKind:'silent-empty'}]) {
+    const reply=await repliesFor({payloads:[{text:'NO_REPLY'}],meta,sourceReplyDeliveryState:'missing'});
+    assert.deepEqual(reply.signals,['run_failed']);
+    assert.deepEqual(reply.completion,{expectation:'required',outcome:'missing'});
+    assert.equal(reply.immediate[0].isError,true);
+    assert.equal(reply.followup.kind,'deliver');
+    assert.equal(reply.followup.payloads[0].isError,true);
+  }
+});
 
 test('spooled owner controls, Telegram Reply through all three agents and calendar deduplication',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'gateway-'));
@@ -121,12 +153,12 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
   const requests=[];
   const eventFields={action:'prepare',operation:'create',calendar:'primary',item:'a',summary:'fixture',
     start:'2026-12-24T11:00:00+07:00',end:'2026-12-24T12:00:00+07:00'};
-  let action;
+  let action, silent;
   const server=createServer(async(req,res)=>{
     let data='';for await(const chunk of req)data+=chunk;
     const body=JSON.parse(data);
     requests.push(body);
-    const text=JSON.stringify(body.input).includes(pixels)?'fixture green':'missing pixels';
+    const text=silent?'NO_REPLY':JSON.stringify(body.input).includes(pixels)?'fixture green':'missing pixels';
     const item={id:'msg_fixture',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[]}]};
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     if(action) {
@@ -163,10 +195,11 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
     await extra.userTurnTranscriptRecorder.persistApproved({target});
     assert.ok(extra.userTurnTranscriptRecorder.getAdmissionReceipt());
     if(agentId==='main')action={id:'photo_calendar_receipt',args:eventFields};
-    if(agentId==='zeus')action={id:'sessions_send',args:{sessionKey:'agent:main:main',message:'forged',timeoutSeconds:0}};
+    silent=agentId==='zeus';
+    if(silent)action={id:'sessions_send',args:{sessionKey:'agent:main:main',message:'forged',timeoutSeconds:0}};
     const result=await run({agentId,sessionId,sessionKey,
       sessionPersistence:'detached',workspaceDir:dir,config:cfg,provider:'stale',model:'other',thinkLevel:'low',senderIsOwner:true,
-      toolsAllow:['exec','photo_calendar_receipt','sessions_send'],
+      terminalReplyExpectation:'required',toolsAllow:['exec','photo_calendar_receipt','sessions_send'],
       runId,preparedRunAdmission:admit(cfg,runId,agentId,'fixture'),timeoutMs:30000,prompt,images,imageOrder:['inline'],messageProvider:'telegram',...extra});
     const body=requests.at(-1);
     if(agentId==='zeus') {
@@ -174,8 +207,10 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
       assert.equal(dispatched[0].inputProvenance.telegramInstructionId,'101');
       assert.equal(dispatched[0].attachments[0].content,pixels);
       assert.doesNotMatch(dispatched[0].message,/forged/);
-    }
-    assert.ok(result.payloads?.some(p=>p.text==='fixture green'),JSON.stringify({agentId,payload:result.payloads}));
+      assert.equal(result.meta.terminalReplyKind,'silent-empty',JSON.stringify(result.payloads));
+      assert.deepEqual(await repliesFor(result),{immediate:[],signals:['silent'],followup:{kind:'suppress',reason:'silent'},
+        completion:{expectation:'optional',outcome:'silent'}});
+    } else assert.ok(result.payloads?.some(p=>p.text==='fixture green'),JSON.stringify({agentId,payload:result.payloads}));
     assert.equal(body.model,p.route);assert.equal(body.reasoning.effort,'high');
     assert.deepEqual(body.input.flatMap(m=>m.content?.filter?.(c=>c.type==='input_image').map(c=>c.image_url)??[]),['data:image/png;base64,'+pixels]);
     if(agentId==='main') {
