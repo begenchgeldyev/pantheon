@@ -18,6 +18,8 @@ registerHooks({
       return {...result,source:String(result.source).replace('as transcribeFirstAudio,','as originalTranscribeFirstAudio,')+'\nasync function transcribeFirstAudio(){return "Модели";}'};
     if(url.endsWith('/bot-message-B569oFnK.mjs'))
       return {...result,source:String(result.source)+'\nexport { buildTelegramMessageContext };'};
+    if(url.endsWith('/agent-runner-run-3xhrTB12.mjs'))
+      return {...result,source:String(result.source)+'\nexport { prepareReplyAgentPayloads, resolveFollowupDeliveryDecision };'};
     if(url.endsWith('/transport-status-DiKPKDxR.mjs'))
       return {...result,source:String(result.source)+'\nexport { createTelegramCallbackRouter };'};
     if(url.endsWith('/sessions-spawn-tool-COq67gBu.mjs'))
@@ -38,6 +40,36 @@ const {t:empty}=await import(join(dist,'registry-empty-mS6HujHb.mjs'));
 const {Dialogue}=await import('../plugins/pantheon-dialogue/index.ts');
 const {r:setRuntime}=await import(join(dist,'runtime-DafGL1dY.mjs'));
 const {t:createRuntime}=await import(join(dist,'runtime-D5-O49JR.mjs'));
+
+// The embedded SDK can finish silently while the outer Telegram runner still
+// creates an interactive failure. Exercise both immediate and queued decisions.
+async function repliesFor(result,terminalFailurePayload) {
+  const {prepareReplyAgentPayloads,resolveFollowupDeliveryDecision}=await import(join(dist,'agent-runner-run-3xhrTB12.mjs'));
+  const {t:stateKey}=await import(join(dist,'reply-operation-run-state-BQata21S.mjs'));
+  const queued={originatingChannel:'telegram',originatingChatType:'direct',originatingTo:'123',
+    run:{agentId:'zeus',messageProvider:'telegram',terminalReplyExpectation:'required',verboseLevelOverride:'off'}};
+  const outcome={kind:'settled',status:terminalFailurePayload?'failed':'ok',result,terminalFailurePayload};
+  const accounting={runResult:result,terminalFailurePayload,payloadArray:result.payloads??[],configuredFallbackModel:{},sessionModel:{},fallbackAttempts:[],fallbackTransition:{}};
+  const signals=[],state={};
+  const immediate=await prepareReplyAgentPayloads({accounting,context:{cfg:{},followupRun:queued,execution:outcome,
+    sessionCtx:{ChatType:'direct',OriginatingChannel:'telegram',OriginatingTo:'123'},replyToChannel:'telegram',
+    typingSignals:{signalRunStart(){}},replyMediaContext:{normalizePayload:p=>p},returnWithQueuedFollowupDrain:p=>p,
+    replyOperation:{retainFailureUntilComplete(){},fail(kind){signals.push(kind);}},
+    opts:{[stateKey]:state,onObservedReplyDelivery(){signals.push('observed');},onDeliberateSilentTerminalReply(){signals.push('silent');}}}});
+  const followup=await resolveFollowupDeliveryDecision({accounting,turn:{config:{},queued,session:{current(){}}},execution:{outcome}});
+  return {immediate:immediate.guardedReplyPayloads??[immediate.value].filter(Boolean),signals,followup,completion:state.replyCompletion};
+}
+
+test('a silent token or generic silent fallback alone cannot excuse a missing Telegram reply',async()=>{
+  for(const meta of [{},{terminalReplyKind:'silent-empty'}]) {
+    const reply=await repliesFor({payloads:[{text:'NO_REPLY'}],meta,sourceReplyDeliveryState:'missing'});
+    assert.deepEqual(reply.signals,['run_failed']);
+    assert.deepEqual(reply.completion,{expectation:'required',outcome:'missing'});
+    assert.equal(reply.immediate[0].isError,true);
+    assert.equal(reply.followup.kind,'deliver');
+    assert.equal(reply.followup.payloads[0].isError,true);
+  }
+});
 
 test('spooled owner controls, Telegram Reply through all three agents and calendar deduplication',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'gateway-'));
@@ -121,12 +153,17 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
   const requests=[];
   const eventFields={action:'prepare',operation:'create',calendar:'primary',item:'a',summary:'fixture',
     start:'2026-12-24T11:00:00+07:00',end:'2026-12-24T12:00:00+07:00'};
-  let action;
+  let action, silent, admission;
   const server=createServer(async(req,res)=>{
     let data='';for await(const chunk of req)data+=chunk;
     const body=JSON.parse(data);
     requests.push(body);
-    const text=JSON.stringify(body.input).includes(pixels)?'fixture green':'missing pixels';
+    let text=silent?'NO_REPLY':JSON.stringify(body.input).includes(pixels)?'fixture green':'missing pixels';
+    if(admission && !action) {
+      const output=body.input.findLast(m=>m.type==='function_call_output')?.output;
+      const receipt=JSON.parse(JSON.parse(output).result.content[0].text);
+      if(receipt.status==='error')text=receipt.sentBeforeError?'Статус передачи неизвестен.':'Передача отклонена.';
+    }
     const item={id:'msg_fixture',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[]}]};
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     if(action) {
@@ -163,10 +200,11 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
     await extra.userTurnTranscriptRecorder.persistApproved({target});
     assert.ok(extra.userTurnTranscriptRecorder.getAdmissionReceipt());
     if(agentId==='main')action={id:'photo_calendar_receipt',args:eventFields};
-    if(agentId==='zeus')action={id:'sessions_send',args:{sessionKey:'agent:main:main',message:'forged',timeoutSeconds:0}};
+    silent=agentId==='zeus';
+    if(silent)action={id:'sessions_send',args:{sessionKey:'agent:main:main',message:'forged',timeoutSeconds:0}};
     const result=await run({agentId,sessionId,sessionKey,
       sessionPersistence:'detached',workspaceDir:dir,config:cfg,provider:'stale',model:'other',thinkLevel:'low',senderIsOwner:true,
-      toolsAllow:['exec','photo_calendar_receipt','sessions_send'],
+      terminalReplyExpectation:'required',toolsAllow:['exec','photo_calendar_receipt','sessions_send'],
       runId,preparedRunAdmission:admit(cfg,runId,agentId,'fixture'),timeoutMs:30000,prompt,images,imageOrder:['inline'],messageProvider:'telegram',...extra});
     const body=requests.at(-1);
     if(agentId==='zeus') {
@@ -174,8 +212,14 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
       assert.equal(dispatched[0].inputProvenance.telegramInstructionId,'101');
       assert.equal(dispatched[0].attachments[0].content,pixels);
       assert.doesNotMatch(dispatched[0].message,/forged/);
-    }
-    assert.ok(result.payloads?.some(p=>p.text==='fixture green'),JSON.stringify({agentId,payload:result.payloads}));
+      assert.equal(result.meta.terminalReplyKind,'silent-empty',JSON.stringify(result.payloads));
+      assert.deepEqual(await repliesFor(result),{immediate:[],signals:['silent'],followup:{kind:'suppress',reason:'silent'},
+        completion:{expectation:'optional',outcome:'silent'}});
+      const failure=await repliesFor(result,{text:'Terminal failure',isError:true});
+      assert.deepEqual(failure.completion,{expectation:'required',outcome:'missing'});
+      assert.equal(failure.immediate[0].text,'Terminal failure');
+      assert.equal(failure.followup.payloads[0].text,'Terminal failure');
+    } else assert.ok(result.payloads?.some(p=>p.text==='fixture green'),JSON.stringify({agentId,payload:result.payloads}));
     assert.equal(body.model,p.route);assert.equal(body.reasoning.effort,'high');
     assert.deepEqual(body.input.flatMap(m=>m.content?.filter?.(c=>c.type==='input_image').map(c=>c.image_url)??[]),['data:image/png;base64,'+pixels]);
     if(agentId==='main') {
@@ -197,6 +241,8 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
     if(request.method==='sessions.resolve')return {key:request.params.key,agentId:sessions.get(request.params.key).agentId};
     if(request.method==='agent') {
       dispatched.push(structuredClone(request.params));
+      if(admission==='rejected')throw Error('Admission denied');
+      if(admission==='pending')return {admissionPending:true,runId:request.params.idempotencyKey};
       return {status:'accepted',runId:request.params.idempotencyKey};
     }
     if(request.method==='agent.wait')return {status:'ok',runId:request.params.runId};
@@ -262,6 +308,20 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
       assert.equal(result.details.status,prepared.has(id)?'unknown':'ready');
       prepared.add(id);
     }
+  }
+  for(const [status,notice] of [['rejected','Передача отклонена.'],['pending','Статус передачи неизвестен.']]) {
+    admission=status;
+    const before=dispatched.length,runId=randomUUID(),agentId='zeus',sessionKey='agent:zeus:photo-fixture';
+    action={id:'sessions_send',args:{sessionKey:'agent:seneca:main',message:'fixture',timeoutSeconds:0}};
+    const result=await run({agentId,sessionId:sessions.get(sessionKey).sessionId,sessionKey,sessionPersistence:'detached',workspaceDir:dir,
+      config:cfg,provider:p.provider,model:p.route,senderIsOwner:true,terminalReplyExpectation:'required',toolsAllow:['sessions_send'],
+      runId,preparedRunAdmission:admit(cfg,runId,agentId,'fixture'),timeoutMs:30000,prompt:'fixture',messageProvider:'telegram'});
+    const reply=await repliesFor(result);
+    assert.equal(dispatched.length-before,1,JSON.stringify({status,payloads:result.payloads,error:result.meta.error,
+      output:requests.at(-1)?.input.findLast(m=>m.type==='function_call_output')?.output}).slice(0,1000));
+    assert.equal(reply.immediate[0].text,notice);
+    assert.equal(reply.followup.payloads[0].text,notice);
+    assert.deepEqual(reply.signals,[]);
   }
   rmSync(path);
   const missing=await ingress({...message,message_id:102,text:'Добавь в календарь',reply_to_message:upload});

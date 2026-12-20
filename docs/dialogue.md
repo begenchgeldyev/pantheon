@@ -30,8 +30,11 @@ The replay calls the pinned SDK decisions on synthetic turns. Pristine
 honors explicit `NO_REPLY` after a matching single `sessions_send` or Telegram
 `message` send, including `dispatch_action` with `id` and `args`. Acknowledgment
 does not establish processing or delivery. Ordinary text, errors and missing
-evidence retain upstream handling. On upgrade, recheck the SDK chunk, result
-shapes, the [photo boundary](adr/0009-native-image-input.md) and the replay.
+evidence retain upstream handling. The [Telegram dispatch replay](vision-profiles.md)
+also checks that both immediate and queued replies carry this decision through
+finalization. A generic silent result alone cannot waive a required reply.
+On upgrade, recheck the SDK and runner chunks, result shapes, the
+[photo boundary](adr/0009-native-image-input.md) and both replays.
 Unreadable photos call for missing details in text. No caption-only action,
 path selection or new vision provider is required.
 

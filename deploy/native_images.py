@@ -191,6 +191,14 @@ PATCHES = {
     ),
     "agent-runner-run-3xhrTB12.mjs": (
         "5344d4c454b85aea9255f33a267df9100a23c4aa8a6a68cdd9e457025972534c",
+        # Both reply paths reconstruct completion independently of the SDK.
+        # Only relax a missing reply, never replace delivery or pending work.
+        ('\tif (replyOperationRunState) replyOperationRunState.replyCompletion = completion;\n\tconst onDeliveredTerminalDuplicate',
+         '\tif (completion.outcome === "missing" && !terminalFailurePayload && runResult.meta?.pantheonIntentionalSilence === true) completion = resolveReplyCompletion("optional", "empty");\n'
+         '\tif (replyOperationRunState) replyOperationRunState.replyCompletion = completion;\n\tconst onDeliveredTerminalDuplicate'),
+        ('\tconst completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);',
+         '\tif (completion.outcome === "missing" && !accounting.terminalFailurePayload && result.meta?.pantheonIntentionalSilence === true) completion = resolveReplyCompletion("optional", "empty");\n'
+         '\tconst completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);'),
         (
             "\t\t\t\t...buildFallbackCandidateTurnParams(params),\n\t\t\t\tcontextWindow:",
             "\t\t\t\t...buildFallbackCandidateTurnParams(params),\n"
@@ -238,7 +246,11 @@ PATCHES = {
     ),
     "embedded-agent-BgECZgbU.mjs": (
         "cdbef6f9013548d66f1786e842406528cc0196dda9c28faa41ae596abdc2f402",
-        ('import ', 'import { pinRun } from "./pantheon-agent-profiles.mjs";\nimport '),
+        ('import ', 'import { pinRun } from "./pantheon-agent-profiles.mjs";\n'
+         'import { intentionalSilence } from "./pantheon-native-images.mjs";\nimport '),
+        # silent-empty also covers upstream optional turns and recovery fallbacks.
+        ('{ terminalReplyKind: "silent-empty" }',
+         '{ terminalReplyKind: "silent-empty", ...intentionalSilence(input.attempt) ? { pantheonIntentionalSilence: true } : {} }'),
         ('\tconst config = resolveEmbeddedRunConfig(internalParamsInput);',
          '\tinternalParamsInput = pinRun(internalParamsInput, internalParamsInput.config);\n'
          '\tconst config = resolveEmbeddedRunConfig(internalParamsInput);'),
