@@ -15,6 +15,44 @@ def _import(names: str) -> tuple[str, str]:
 
 
 PATCHES = {
+    'agent-command-BxfPyneb.mjs': (
+        '02ffe6b13dc426099956d5f643ccf57dab232feac549ed16b4ce379fb372278c',
+        ('import ', 'import { m as withoutGatewayToolCallerIdentity, o as getGatewayToolCallerIdentity } from "./gateway-caller-context-4PMKhr4G.mjs";\nimport '),
+        (
+            'async function runCommandPreflightMaintenance(params) {',
+            '''function isZeusTelegramRecipientPreflight({ prepared, opts }) {
+	const caller = getGatewayToolCallerIdentity();
+	const provenance = opts.inputProvenance;
+	const recipient = prepared.sessionAgentId;
+	return Boolean(opts.operationalRunInstance && caller?.operationalRunInstance && opts.operationalRunInstance !== caller.operationalRunInstance &&
+		caller.agentId === "zeus" && caller.sessionKey === "agent:zeus:main" && caller.turnSourceChannel === "telegram" &&
+		provenance?.kind === "inter_session" && provenance.sourceTool === "sessions_send" && provenance.sourceChannel === caller.turnSourceChannel &&
+		provenance.sourceSessionKey === caller.sessionKey && provenance.sourceRole !== "subagent" &&
+		(recipient === "main" || recipient === "seneca") && prepared.sessionKey === `agent:${recipient}:main`);
+}
+async function runCommandPreflightMaintenance(params) {''',
+        ),
+        (
+            '\t\tpendingUserEntryId: preflightAdmission?.entryId,\n\t\tsessionEntry,',
+            '\t\tpendingUserEntryId: preflightAdmission?.entryId,\n'
+            '\t\trunCompactionInScope: isZeusTelegramRecipientPreflight(params) ? withoutGatewayToolCallerIdentity : void 0,\n'
+            '\t\tsessionEntry,',
+        ),
+    ),
+    'agent-runner-memory-DmqaArN3.mjs': (
+        '4ea92ca72dffc15c45c81ead444cb585c936e501216dd267a32f9cbae66dedc1',
+        (
+            '\t\tconst result = await (await embeddedAgentRuntimeLoader.load()).compactEmbeddedAgentSession({',
+            '\t\tconst { compactEmbeddedAgentSession } = await embeddedAgentRuntimeLoader.load();\n'
+            '\t\tconst compact = () => compactEmbeddedAgentSession({',
+        ),
+        (
+            '\t\t});\n\t\tif (!result?.ok || !result.compacted) {',
+            '\t\t});\n'
+            '\t\tconst result = await (params.runCompactionInScope ? params.runCompactionInScope(compact) : compact());\n'
+            '\t\tif (!result?.ok || !result.compacted) {',
+        ),
+    ),
     'primitives-Ped9kAI8.mjs': (
         '868d0db9fa3fbebfeabc319d644043bee7170148c0b684bf59a710417da8674a',
         ('\tsourcePromptPrefix: Type.Optional(Type.String()),',

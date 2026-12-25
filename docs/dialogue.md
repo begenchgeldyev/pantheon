@@ -22,7 +22,7 @@ home, no gateway, credentials or channels. Never point it at an installed servic
 
 ```bash
 HOME="$stage" PANTHEON_FIXTURE_PACKAGE="$bundle/node/lib/node_modules/openclaw" \
-  "$bundle/node/bin/node" --test tests/dialogue-runtime.mjs
+  "$bundle/node/bin/node" --test tests/dialogue-runtime.mjs tests/handoff-preflight.mjs
 ```
 
 The replay calls the pinned SDK decisions on synthetic turns. Pristine
@@ -33,8 +33,18 @@ does not establish processing or delivery. Ordinary text, errors and missing
 evidence retain upstream handling. The [Telegram dispatch replay](vision-profiles.md)
 also checks that both immediate and queued replies carry this decision through
 finalization. A generic silent result alone cannot waive a required reply.
-On upgrade, recheck the SDK and runner chunks, result shapes, the
-[photo boundary](adr/0009-native-image-input.md) and both replays.
+
+When Hermes or Seneca needs to shorten its history before processing a Telegram
+hand-off, Zeus's turn may already have ended. The staged runtime keeps Zeus's
+tool receipt out of that compaction only. The recipient's own authorization and
+cancellation checks still apply. The preflight replay uses synthetic history
+and a loopback model endpoint. If a queued request appears lost, match the
+`sessions_send` run ID to the recipient's input before considering a retry.
+Check for external side effects separately; never replay a write on the strength
+of a missing reply.
+
+On upgrade, recheck the SDK, command and runner chunks, result shapes, the
+[photo boundary](adr/0009-native-image-input.md) and all three replays.
 Unreadable photos call for missing details in text. No caption-only action,
 path selection or new vision provider is required.
 
