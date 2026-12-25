@@ -189,9 +189,20 @@ async function runCommandPreflightMaintenance(params) {''',
             "\tif (photos) ctxPayload[telegramPhotoInput] = { ...photos, messageId, senderId, accountId: route.accountId, mediaCount: currentMediaFacts.length };\n"
             "\tconst pinnedMainDmOwner = !isGroup ?",
         ),
+        ('\t\tturn.agentRunFailed = readAgentRunTerminalOutcome(turnResult.dispatchResult) === "failed";',
+         '\t\tturn.agentRunFailed = readAgentRunTerminalOutcome(turnResult.dispatchResult) === "failed";\n'
+         '\t\tturn.suppressTerminalFailureFallback = turnResult.dispatchResult.suppressTerminalFailureFallback === true;'),
+        ('if (!isRoomEvent && !turn.previewLifecycle.finalSuppressed && !turn.sendPolicyDenied && !turn.finalDispatchClaimed && (!suppressFailureFallback || turn.agentRunFailed)',
+         'if (!isRoomEvent && (!turn.suppressTerminalFailureFallback || turn.dispatchError) && !turn.previewLifecycle.finalSuppressed && !turn.sendPolicyDenied && !turn.finalDispatchClaimed && (!suppressFailureFallback || turn.agentRunFailed)'),
     ),
     "dispatch-from-config-iu2vUte6.mjs": (
         "ac547ef92f065fda4a99a09286e8b917261ec2d5674b2e5a2df17d851b9b77f0",
+        ('\t\tfailDispatchReplyOperation(error, "failed");\n\t\tif (!didDeliverVisiblePartialReply)',
+         '\t\tfailDispatchReplyOperation(error, "failed");\n'
+         '\t\tif (state.replyOperationRunState.acceptedOwnerPrivateTelegramZeus) {\n'
+         '\t\t\tstate.replyOperationRunState.suppressTerminalFailureFallback = true;\n'
+         '\t\t\treturn;\n'
+         '\t\t}\n\t\tif (!didDeliverVisiblePartialReply)'),
         ('\t\t\t\treturn hookRunner.runBeforeDispatch({',
          '\t\t\t\treturn hookRunner.runBeforeDispatch({\n'
          '\t\t\t\t\t[Symbol.for("pantheon.telegram.origin")]: ctx[Symbol.for("pantheon.telegram.origin")],'),
@@ -227,19 +238,116 @@ async function runCommandPreflightMaintenance(params) {''',
             "\t\tprompt: queuedBody,",
         ),
     ),
+    "dispatch-from-config.finalize-DA85V8MZ.mjs": (
+        "c0fee2aa64231a3312ed2b14021f83ea222451f23209b6eb7c667bedd66e07e6",
+        ('return resolveReplyCompletion(owned?.expectation ?? "required", beforeAgentRunBlocked',
+         'const completion = resolveReplyCompletion(owned?.expectation ?? "required", beforeAgentRunBlocked'),
+        (' : delivery === "missing" ? "empty" : delivery);',
+         ' : delivery === "missing" ? "empty" : delivery);\n'
+         '\t\treturn completion.outcome === "missing" && state.replyOperationRunState.suppressTerminalFailureFallback ? resolveReplyCompletion("optional", "empty") : completion;'),
+        ('\t\t...getObservedReplyDelivery() ? { observedReplyDelivery: true } : {},',
+         '\t\t...getObservedReplyDelivery() ? { observedReplyDelivery: true } : {},\n'
+         '\t\t...state.replyOperationRunState.suppressTerminalFailureFallback ? { suppressTerminalFailureFallback: true } : {},'),
+    ),
+    "agent-runner-failure-reply-CxNfPykt.mjs": (
+        "6110d25e5ca2de9872497fe11ff28f0f6e9bdf4dff1852eb7cc3865833394a99",
+        _import("markSyntheticOwnerFailure"),
+        ('\t\ttext: classifiedFailure,\n\t\tisGenericRunnerFailure: false',
+         '\t\ttext: classifiedFailure,\n\t\tisGenericRunnerFailure: false,\n'
+         '\t\tisProviderTimeout: failoverFacts.reason === "timeout" && failoverFacts.code !== "incomplete_tool_call"'),
+        ('\treturn markAgentRunFailureReplyPayload({\n\t\ttext: externalRunFailureReply.text,\n'
+         '\t\t...externalRunFailureReply.presentation ? { presentation: externalRunFailureReply.presentation } : {}\n\t});',
+         '\tconst payload = {\n\t\ttext: externalRunFailureReply.text,\n'
+         '\t\t...externalRunFailureReply.presentation ? { presentation: externalRunFailureReply.presentation } : {}\n\t};\n'
+         '\treturn markAgentRunFailureReplyPayload(externalRunFailureReply.isProviderTimeout ? markSyntheticOwnerFailure(payload) : payload);'),
+    ),
     "agent-runner-run-3xhrTB12.mjs": (
         "5344d4c454b85aea9255f33a267df9100a23c4aa8a6a68cdd9e457025972534c",
+        _import("allowMissingOwnerReply, isOwnerPrivateTelegramZeus, markSyntheticOwnerFailure, ownerFailurePresentation"),
+        ('\tif (knownFailurePayload) {',
+         '\tconst suppressKnownFailure = knownFailurePayload && !ownerFailurePresentation(knownFailurePayload) && !isHeartbeat &&\n'
+         '\t\tcontext.userTurnAccepted && !replyOperation.abortSignal.aborted && isOwnerPrivateTelegramZeus(context.followupRun, context.cfg);\n'
+         '\tif (knownFailurePayload && !suppressKnownFailure) {'),
+        ('\t\treturn returnWithQueuedFollowupDrain(buildTerminalAgentRunFailureReplyPayload({\n\t\t\treplyExpectation,',
+         '\t\tif (context.userTurnAccepted && isOwnerPrivateTelegramZeus(context.followupRun, context.cfg)) {\n'
+         '\t\t\tconst state = resolveReplyOperationRunState(context.opts);\n'
+         '\t\t\tif (state) state.suppressTerminalFailureFallback = true;\n'
+         '\t\t\tcontext.opts?.onAgentRunTerminalOutcome?.("failed");\n'
+         '\t\t\treturn returnWithQueuedFollowupDrain(void 0);\n'
+         '\t\t}\n\t\treturn returnWithQueuedFollowupDrain(buildTerminalAgentRunFailureReplyPayload({\n\t\t\treplyExpectation,'),
+        ('const settleFailure = async (payload, isGenericRunnerFailure = false) => {',
+         'const settleFailure = async (payload, isGenericRunnerFailure = false, isProviderTimeout = false) => {'),
+        ('\t\t\tpayload: markAgentRunFailureReplyPayload(payload),',
+         '\t\t\tpayload: markAgentRunFailureReplyPayload(isGenericRunnerFailure || isProviderTimeout ? markSyntheticOwnerFailure(payload) : payload),'),
+        ('}, !failureSummary && !isContextOverflow && (externalRunFailureCandidate?.isGenericRunnerFailure ?? !turn.isHeartbeat));',
+         '}, !failureSummary && !isContextOverflow && (externalRunFailureCandidate?.isGenericRunnerFailure ?? !turn.isHeartbeat), externalRunFailureCandidate?.isProviderTimeout);'),
+        ('payload: buildTerminalAgentRunFailureReplyPayload({\n\t\t\t\t\tisHeartbeat,\n\t\t\t\t\treplyExpectation: terminalReplyExpectation,\n\t\t\t\t\tvisibleReplyDelivered\n\t\t\t\t})',
+         'payload: markSyntheticOwnerFailure(buildTerminalAgentRunFailureReplyPayload({\n\t\t\t\t\tisHeartbeat,\n\t\t\t\t\treplyExpectation: terminalReplyExpectation,\n\t\t\t\t\tvisibleReplyDelivered\n\t\t\t\t}))'),
+        ('\tawait turnAdoptionLifecycle?.onAdopted();',
+         '\tconst ownerDispatchState = resolveReplyOperationRunState(opts);\n'
+         '\tif (ownerDispatchState && !input.isHeartbeat && isOwnerPrivateTelegramZeus(followupRun, input.cfg)) ownerDispatchState.acceptedOwnerPrivateTelegramZeus = true;\n'
+         '\tawait turnAdoptionLifecycle?.onAdopted();'),
+        ('\t\treturn returnWithQueuedFollowupDrain(runOutcome.outcome.kind === "rejected" ? markPostCompactionModelFailurePayload',
+         '\t\tif (runOutcome.outcome.kind === "rejected" && !input.isHeartbeat && isOwnerPrivateTelegramZeus(followupRun, input.cfg) && !ownerFailurePresentation(runOutcome.outcome.payload)) {\n'
+         '\t\t\tif (ownerDispatchState) ownerDispatchState.suppressTerminalFailureFallback = true;\n'
+         '\t\t\treturn returnWithQueuedFollowupDrain(void 0);\n'
+         '\t\t}\n\t\treturn returnWithQueuedFollowupDrain(runOutcome.outcome.kind === "rejected" ? markPostCompactionModelFailurePayload'),
+        ('\t\t\tuserTurnAccepted: followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,',
+         '\t\t\tuserTurnAccepted: replyOperationRunState?.acceptedOwnerPrivateTelegramZeus === true || followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,\n'
+         '\t\t\tcfg,\n\t\t\tfollowupRun,\n\t\t\topts: runOpts,'),
         # Both reply paths reconstruct completion independently of the SDK.
         # Only relax a missing reply, never replace delivery or pending work.
         ('\tif (replyOperationRunState) replyOperationRunState.replyCompletion = completion;\n\tconst onDeliveredTerminalDuplicate',
-         '\tif (completion.outcome === "missing" && !terminalFailurePayload && runResult.meta?.pantheonIntentionalSilence === true) completion = resolveReplyCompletion("optional", "empty");\n'
+         '\tconst ownerReplyPolicy = !isHeartbeat && isOwnerPrivateTelegramZeus(followupRun, cfg);\n'
+         '\tconst suppressTerminalFailure = ownerReplyPolicy && Boolean(terminalFailurePayload);\n'
+         '\tif (suppressTerminalFailure && replyOperationRunState) replyOperationRunState.suppressTerminalFailureFallback = true;\n'
+         '\tif (completion.outcome === "missing" && (suppressTerminalFailure || ownerReplyPolicy && followupRun.strandedReplyRetry === true || !terminalFailurePayload && runResult.meta?.pantheonIntentionalSilence === true)) completion = resolveReplyCompletion("optional", "empty");\n'
          '\tif (replyOperationRunState) replyOperationRunState.replyCompletion = completion;\n\tconst onDeliveredTerminalDuplicate'),
+        ('Boolean(terminalFailurePayload && completion.outcome',
+         'Boolean(!suppressTerminalFailure && terminalFailurePayload && completion.outcome'),
+        ('\tconst waitingStatusPayload = terminalFailurePayload ? void 0 : buildWaitingStatusPayload({',
+         '\tconst waitingStatusPayload = terminalFailurePayload || ownerReplyPolicy && !continuationOwner ? void 0 : buildWaitingStatusPayload({'),
+        ('\tif (completion.outcome !== "delivered" && payloadArray.length === 0',
+         '\tconst presentablePayloads = ownerReplyPolicy ? payloadArray.map(ownerFailurePresentation).filter(Boolean) : payloadArray;\n'
+         '\tif (completion.outcome !== "delivered" && presentablePayloads.length === 0'),
+        ('[...fallbackNoticePayloads, ...payloadArray] : payloadArray).filter(isPayloadLaneEnabled)',
+         '[...fallbackNoticePayloads, ...presentablePayloads] : presentablePayloads).filter(isPayloadLaneEnabled)'),
+        ('\t\tif (!sessionKey || !storePath || followupRun.strandedReplyRetry !== true) return;',
+         '\t\tif (ownerReplyPolicy || !sessionKey || !storePath || followupRun.strandedReplyRetry !== true) return;'),
+        ('\tconst terminalReplyExpectation = resolveFollowupReplyExpectation(turn.queued, turn.config);\n\tconst isInteractive =',
+         '\tconst ownerReplyPolicy = isOwnerPrivateTelegramZeus(turn.queued, turn.config);\n'
+         '\tconst terminalReplyExpectation = resolveFollowupReplyExpectation(turn.queued, turn.config);\n\tconst isInteractive ='),
+        ('\tif (execution.outcome.kind === "rejected") {\n\t\tif (!isInteractive)',
+         '\tif (execution.outcome.kind === "rejected") {\n'
+         '\t\tif (!isInteractive || ownerReplyPolicy && !ownerFailurePresentation(execution.outcome.payload))'),
         ('\tconst completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);',
          '\tif (completion.outcome === "missing" && !accounting.terminalFailurePayload && result.meta?.pantheonIntentionalSilence === true) completion = resolveReplyCompletion("optional", "empty");\n'
          '\tconst completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);'),
+        ('let payloads = preparePayloads(accounting.payloadArray, {',
+         'let payloads = preparePayloads(ownerReplyPolicy ? accounting.payloadArray.map(ownerFailurePresentation).filter(Boolean) : accounting.payloadArray, {'),
+        ('\t} else if (emptyInteractiveReplyPayload && !hasTerminalReply) {',
+         '\t} else if (emptyInteractiveReplyPayload && !hasTerminalReply && ownerReplyPolicy) {\n'
+         '\t\tcompletion = resolveReplyCompletion("optional", "empty");\n'
+         '\t\tif (replyOperationRunState) replyOperationRunState.replyCompletion = completion;\n'
+         '\t} else if (emptyInteractiveReplyPayload && !hasTerminalReply) {'),
+        ('\tif (recovery.kind === "diagnostic") {\n\t\tconst [payload]',
+         '\tif (recovery.kind === "diagnostic" && !ownerReplyPolicy) {\n\t\tconst [payload]'),
+        ('const waitingStatusPayload = accounting.terminalFailurePayload ? void 0 : buildWaitingStatusPayload(waitingStatusParams);',
+         'const waitingStatusPayload = accounting.terminalFailurePayload || ownerReplyPolicy && !(waitingStatusParams.continuationPending && hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns)) ? void 0 : buildWaitingStatusPayload(waitingStatusParams);'),
+        ('const fallbackPayload = accounting.terminalFailurePayload ? isInteractive',
+         'const fallbackPayload = accounting.terminalFailurePayload ? !ownerReplyPolicy && isInteractive'),
+        (' : waitingStatusPayload ?? buildEmptyInteractiveReplyPayload({ completion });',
+         ' : waitingStatusPayload ?? (ownerReplyPolicy ? void 0 : buildEmptyInteractiveReplyPayload({ completion }));'),
+        ('if (recovery.kind === "diagnostic") finalPayloads = [...finalPayloads, recovery.payload];',
+         'if (recovery.kind === "diagnostic" && !isOwnerPrivateTelegramZeus(followupRun, cfg)) finalPayloads = [...finalPayloads, recovery.payload];'),
+        ('if (!enqueueFollowupRun(queueKey, recovery.run, resolvedQueue, "none", runFollowupTurn, false, { position: "front" }))',
+         'if (!enqueueFollowupRun(queueKey, recovery.run, resolvedQueue, "none", runFollowupTurn, false, { position: "front" }) && !isOwnerPrivateTelegramZeus(followupRun, cfg))'),
+        ('payloads: [buildStrandedReplyDeliveryFailurePayload()]',
+         'payloads: isOwnerPrivateTelegramZeus(turn.queued, turn.config) ? [] : [buildStrandedReplyDeliveryFailurePayload()]'),
         (
             "\t\t\t\t...buildFallbackCandidateTurnParams(params),\n\t\t\t\tcontextWindow:",
             "\t\t\t\t...buildFallbackCandidateTurnParams(params),\n"
+            "\t\t\t\t[allowMissingOwnerReply]: !turn.isHeartbeat && !turn.followupRun.strandedReplyRetry && isOwnerPrivateTelegramZeus(turn.followupRun, params.runtimeConfig),\n"
             "\t\t\t\tpantheonPhotoTurn: turn.followupRun.pantheonPhotoTurn,\n\t\t\t\tcontextWindow:",
         ),
         (
@@ -285,7 +393,17 @@ async function runCommandPreflightMaintenance(params) {''',
     "embedded-agent-BgECZgbU.mjs": (
         "cdbef6f9013548d66f1786e842406528cc0196dda9c28faa41ae596abdc2f402",
         ('import ', 'import { pinRun } from "./pantheon-agent-profiles.mjs";\n'
-         'import { intentionalSilence } from "./pantheon-native-images.mjs";\nimport '),
+         'import { allowMissingOwnerReply, intentionalSilence, markSyntheticOwnerFailure } from "./pantheon-native-images.mjs";\nimport '),
+        ('const terminalPayloads = input.incompleteTurnText !== void 0 ? [{\n\t\ttext: input.terminalToolPresentation',
+         'const terminalPayloads = input.incompleteTurnText !== void 0 ? [markSyntheticOwnerFailure({\n\t\ttext: input.terminalToolPresentation'),
+        ('\t}] : error ? input.payloadsForTerminalPath',
+         '\t}, input.terminalToolPresentation)] : error ? input.payloadsForTerminalPath'),
+        (' : input.terminalPrepared.payloadsWithToolMedia || [], {\n\t\t\ttext: timeoutText,\n\t\t\tisError: true\n\t\t}],',
+         ' : input.terminalPrepared.payloadsWithToolMedia || [], markSyntheticOwnerFailure({\n\t\t\ttext: timeoutText,\n\t\t\tisError: true\n\t\t})],'),
+        ('\t\tterminalReplyExpectation: resolveReplyExpectation(input.runParams),',
+         '\t\tterminalReplyExpectation: input.runParams[allowMissingOwnerReply] && terminalAssistant?.stopReason === "stop" && !input.hasTerminalToolPresentation ? "optional" : resolveReplyExpectation(input.runParams),'),
+        ('\t\tterminalReplyExpectation: input.settledTurnFinalizationOutcome === "silent-fallback" ? "optional" : resolveReplyExpectation(runParams),',
+         '\t\tterminalReplyExpectation: input.settledTurnFinalizationOutcome === "silent-fallback" || runParams[allowMissingOwnerReply] && input.attemptAssistant?.stopReason === "stop" && !input.readTerminalToolPresentation() ? "optional" : resolveReplyExpectation(runParams),'),
         # silent-empty also covers upstream optional turns and recovery fallbacks.
         ('{ terminalReplyKind: "silent-empty" }',
          '{ terminalReplyKind: "silent-empty", ...intentionalSilence(input.attempt) ? { pantheonIntentionalSilence: true } : {} }'),

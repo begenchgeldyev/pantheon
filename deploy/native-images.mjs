@@ -5,6 +5,31 @@ import { isDeepStrictEqual } from 'node:util';
 import { photoContext } from './pantheon-photo-context.mjs';
 import { f as probeImage, l as stillPng, s as animatedWebp, p as resizeToJpeg } from './image-ops-CPoFRSYd.mjs';
 import { s as buildInterSessionPromptContext } from './input-provenance-D1LHo5Qj.mjs';
+import { g as readReplyInputChannel } from './host-private-capabilities-eTr803c9.mjs';
+import { D as setReplyPayloadMetadata, c as getReplyPayloadMetadata, o as copyReplyPayloadMetadata } from './reply-payload-BLX_BF2U.mjs';
+
+export const allowMissingOwnerReply = Symbol('pantheon.allowMissingOwnerReply');
+const syntheticOwnerFailure = Symbol('pantheon.syntheticOwnerFailure');
+
+export function markSyntheticOwnerFailure(payload, toolPresentation) {
+  return setReplyPayloadMetadata(payload, { [syntheticOwnerFailure]: { toolPresentation } });
+}
+
+export function ownerFailurePresentation(payload) {
+  const failure = getReplyPayloadMetadata(payload)?.[syntheticOwnerFailure];
+  if (!failure) return payload;
+  if (failure.toolPresentation) return copyReplyPayloadMetadata(payload, { ...payload, text: failure.toolPresentation });
+}
+
+export function isOwnerPrivateTelegramZeus(turn, cfg) {
+  const {run, originatingChannel, originatingChatType, originatingChatId} = turn;
+  return run.agentId === 'zeus' && readReplyInputChannel(run) === 'telegram' && originatingChannel === 'telegram' &&
+    originatingChatType === 'direct' && turn.currentInboundEventKind !== 'room_event' &&
+    !turn.stalledTurnRecovery &&
+    (!run.inputProvenance || run.inputProvenance.kind === 'external_user') && run.senderIsOwner === true &&
+    typeof run.senderId === 'string' && /^[1-9]\d{0,18}$/.test(run.senderId) && run.senderId === originatingChatId &&
+    Array.isArray(cfg.commands?.ownerAllowFrom) && cfg.commands.ownerAllowFrom.includes(`telegram:${run.senderId}`);
+}
 
 // Match only the last settled call, not another success elsewhere in the session.
 export function intentionalSilence(attempt) {

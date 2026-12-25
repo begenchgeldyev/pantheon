@@ -19,7 +19,9 @@ registerHooks({
     if(url.endsWith('/bot-message-B569oFnK.mjs'))
       return {...result,source:String(result.source)+'\nexport { buildTelegramMessageContext };'};
     if(url.endsWith('/agent-runner-run-3xhrTB12.mjs'))
-      return {...result,source:String(result.source)+'\nexport { prepareReplyAgentPayloads, resolveFollowupDeliveryDecision };'};
+      return {...result,source:String(result.source)+'\nexport { prepareReplyAgentPayloads, resolveFollowupDeliveryDecision, resolveFollowupCompletion, handleReplyAgentRunError, handleAgentExecutionError };'};
+    if(url.endsWith('/embedded-agent-BgECZgbU.mjs'))
+      return {...result,source:String(result.source)+'\nexport { completeEmbeddedRun, resolveEmbeddedRunTerminalTimeout };'};
     if(url.endsWith('/transport-status-DiKPKDxR.mjs'))
       return {...result,source:String(result.source)+'\nexport { createTelegramCallbackRouter };'};
     if(url.endsWith('/sessions-spawn-tool-COq67gBu.mjs'))
@@ -43,32 +45,241 @@ const {t:createRuntime}=await import(join(dist,'runtime-D5-O49JR.mjs'));
 
 // The embedded SDK can finish silently while the outer Telegram runner still
 // creates an interactive failure. Exercise both immediate and queued decisions.
-async function repliesFor(result,terminalFailurePayload) {
+async function repliesFor(result,terminalFailurePayload,{agentId='zeus',channel='telegram',chatType='direct',senderId='123',chatId='123',senderIsOwner=true,inputChannel=channel,inputProvenance,ownerAllowFrom=['telegram:123'],strandedReplyRetry,sourceReplyDeliveryMode,rejected}={}) {
   const {prepareReplyAgentPayloads,resolveFollowupDeliveryDecision}=await import(join(dist,'agent-runner-run-3xhrTB12.mjs'));
   const {t:stateKey}=await import(join(dist,'reply-operation-run-state-BQata21S.mjs'));
-  const queued={originatingChannel:'telegram',originatingChatType:'direct',originatingTo:'123',
-    run:{agentId:'zeus',messageProvider:'telegram',terminalReplyExpectation:'required',verboseLevelOverride:'off'}};
+  const {n:bindReplyInputChannel}=await import(join(dist,'host-private-capabilities-eTr803c9.mjs'));
+  const cfg={commands:{ownerAllowFrom}};
+  const queued={originatingChannel:channel,originatingChatType:chatType,originatingTo:`${channel}:${chatId}`,originatingChatId:chatId,strandedReplyRetry,
+    run:{agentId,messageProvider:channel,chatType,senderId,senderIsOwner,inputProvenance,sourceReplyDeliveryMode,terminalReplyExpectation:'required',verboseLevelOverride:'off'}};
+  if(inputChannel)bindReplyInputChannel(queued.run,inputChannel);
   const outcome={kind:'settled',status:terminalFailurePayload?'failed':'ok',result,terminalFailurePayload};
   const accounting={runResult:result,terminalFailurePayload,payloadArray:result.payloads??[],configuredFallbackModel:{},sessionModel:{},fallbackAttempts:[],fallbackTransition:{}};
   const signals=[],state={};
-  const immediate=await prepareReplyAgentPayloads({accounting,context:{cfg:{},followupRun:queued,execution:outcome,
-    sessionCtx:{ChatType:'direct',OriginatingChannel:'telegram',OriginatingTo:'123'},replyToChannel:'telegram',
+  const immediate=await prepareReplyAgentPayloads({accounting,context:{cfg,followupRun:queued,execution:outcome,
+    ...(strandedReplyRetry?{sessionKey:'agent:zeus:telegram:direct:123',storePath:join(tmpdir(),'stranded-fixture.json')}:{}),
+    sessionCtx:{ChatType:chatType,OriginatingChannel:channel,OriginatingTo:queued.originatingTo},replyToChannel:channel,
     typingSignals:{signalRunStart(){}},replyMediaContext:{normalizePayload:p=>p},returnWithQueuedFollowupDrain:p=>p,
     replyOperation:{retainFailureUntilComplete(){},fail(kind){signals.push(kind);}},
-    opts:{[stateKey]:state,onObservedReplyDelivery(){signals.push('observed');},onDeliberateSilentTerminalReply(){signals.push('silent');}}}});
-  const followup=await resolveFollowupDeliveryDecision({accounting,turn:{config:{},queued,session:{current(){}}},execution:{outcome}});
+    opts:{[stateKey]:state,sourceReplyDeliveryMode,onObservedReplyDelivery(){signals.push('observed');},onDeliberateSilentTerminalReply(){signals.push('silent');}}}});
+  const followup=await resolveFollowupDeliveryDecision({accounting,turn:{config:cfg,queued,session:{current(){}}},execution:{outcome:rejected??outcome}});
   return {immediate:immediate.guardedReplyPayloads??[immediate.value].filter(Boolean),signals,followup,completion:state.replyCompletion};
 }
 
-test('a silent token or generic silent fallback alone cannot excuse a missing Telegram reply',async()=>{
-  for(const meta of [{},{terminalReplyKind:'silent-empty'}]) {
-    const reply=await repliesFor({payloads:[{text:'NO_REPLY'}],meta,sourceReplyDeliveryState:'missing'});
+test('only a verified private Telegram owner turn to Zeus drops the missing-reply notice',async()=>{
+  for(const payloads of [[],[{text:'NO_REPLY'}],[{text:'  '}]]) {
+    const result={payloads,sourceReplyDeliveryState:'missing'};
+    assert.deepEqual(await repliesFor(result),{immediate:[],signals:['silent'],followup:{kind:'suppress',reason:'silent'},
+      completion:{expectation:'optional',outcome:'silent'}});
+  }
+  for(const scope of [{senderId:'321',chatId:'321'},{chatId:'321'},{ownerAllowFrom:['123']},{senderIsOwner:false},{chatType:'group'},{agentId:'main'},
+    {channel:'slack'},{inputChannel:null},{inputProvenance:{kind:'inter_session'}}]) {
+    const reply=await repliesFor({payloads:[{text:'NO_REPLY'}],sourceReplyDeliveryState:'missing'},undefined,scope);
     assert.deepEqual(reply.signals,['run_failed']);
     assert.deepEqual(reply.completion,{expectation:'required',outcome:'missing'});
     assert.equal(reply.immediate[0].isError,true);
     assert.equal(reply.followup.kind,'deliver');
     assert.equal(reply.followup.payloads[0].isError,true);
   }
+});
+
+test('Zeus preserves replies, task explanations and source delivery custody',async()=>{
+  for(const text of ['Ответ специалиста.','Не удалось перенести встречи: календарь отклонил изменения.']) {
+    const answer=await repliesFor({payloads:[{text}],sourceReplyDeliveryState:'missing'});
+    assert.deepEqual(answer.immediate.map(p=>p.text),[text]);
+    assert.deepEqual(answer.followup.payloads.map(p=>p.text),[text]);
+    assert.deepEqual(answer.signals,[]);
+  }
+  for(const sourceReplyDeliveryState of ['delivered','pending']) {
+    const reply=await repliesFor({payloads:[],sourceReplyDeliveryState});
+    assert.deepEqual(reply.completion,{expectation:'required',outcome:sourceReplyDeliveryState});
+    assert.deepEqual(reply.immediate,[]);
+    assert.deepEqual(reply.signals,sourceReplyDeliveryState==='delivered'?['observed']:[]);
+    assert.equal(reply.followup.kind,'suppress');
+  }
+});
+
+test('a settled crash with unknown effects keeps the failure internal',async()=>{
+  const {o:buildFailure}=await import(join(dist,'agent-runner-failure-reply-CxNfPykt.mjs'));
+  const {resolveFollowupCompletion}=await import(join(dist,'agent-runner-run-3xhrTB12.mjs'));
+  const terminalFailure=buildFailure({replyExpectation:'required'});
+  const result={meta:{error:{kind:'incomplete_turn',message:'Provider stopped after an unconfirmed write'}},sourceReplyDeliveryState:'missing'};
+  assert.equal(resolveFollowupCompletion({kind:'settled',status:'failed',result,terminalFailurePayload:terminalFailure}).kind,'failed');
+  const silent=await repliesFor(result,terminalFailure);
+  assert.deepEqual(silent.immediate,[]);
+  assert.equal(silent.followup.kind,'suppress');
+  assert.deepEqual(silent.completion,{expectation:'optional',outcome:'silent'});
+  assert.deepEqual(silent.signals,['silent']);
+  const text='Календарь отклонил изменение.';
+  const answer=await repliesFor({...result,payloads:[{text,isError:true}]},terminalFailure);
+  assert.deepEqual(answer.immediate.map(p=>p.text),[text]);
+  assert.deepEqual(answer.followup.payloads.map(p=>p.text),[text]);
+  for(const sourceReplyDeliveryState of ['pending','delivered']) {
+    const reply=await repliesFor({...result,sourceReplyDeliveryState},terminalFailure);
+    assert.deepEqual(reply.completion,{expectation:'required',outcome:sourceReplyDeliveryState});
+    assert.deepEqual(reply.immediate,[]);
+    assert.deepEqual(reply.signals,sourceReplyDeliveryState==='delivered'?['observed']:[]);
+    assert.equal(reply.followup.kind,'suppress');
+  }
+  const other=await repliesFor(result,terminalFailure,{senderIsOwner:false});
+  assert.equal(other.immediate[0].text,terminalFailure.text);
+  assert.equal(other.followup.payloads[0].text,terminalFailure.text);
+});
+
+test('embedded unfinished-tool timeout and incomplete-turn copy stay internal',async()=>{
+  const {completeEmbeddedRun,resolveEmbeddedRunTerminalTimeout}=await import(join(dist,'embedded-agent-BgECZgbU.mjs'));
+  const {r:terminalOutcome}=await import(join(dist,'agent-run-terminal-outcome-DnMwCZEv.mjs'));
+  const {o:buildFailure}=await import(join(dist,'agent-runner-failure-reply-CxNfPykt.mjs'));
+  const terminalFailure=buildFailure({replyExpectation:'required'});
+  const terminal={kind:'timeout',phase:'tool_execution',source:'run_budget'};
+  const timeout=resolveEmbeddedRunTerminalTimeout({terminalPrepared:{replyDeliveryState:'missing',timedOutDuringPrompt:false},
+    attempt:{terminal,sourceReplyDeliveryState:'missing'},terminalState:{outcome:terminalOutcome({terminal})},
+    resolveReplayInvalid:()=>true,setTerminalLifecycleMeta(){},startedAtMs:Date.now()});
+  assert.equal(timeout.meta.timeoutPhase,'tool_execution');
+  assert.equal(timeout.meta.modelFallbackStopReason,'agent_run_terminal_timeout');
+  const complete=async terminalToolPresentation=>(await completeEmbeddedRun({incompleteTurnText:'Unconfirmed write',terminalToolPresentation,
+    attempt:{terminal:{kind:'ok'},sourceReplyDeliveryState:'missing',assistantTexts:[]},terminalState:{outcome:{status:'ok'}},
+    runParams:{},prepared:{replyDeliveryState:'missing'},resolveReplayInvalid:()=>true,setTerminalLifecycleMeta(){},startedAtMs:Date.now()})).result;
+  for(const [kind,result] of [['unfinished tool timeout',timeout],['incomplete turn',await complete()]]) {
+    assert.equal(result.meta.error.kind,'incomplete_turn');
+    const owner=await repliesFor(result,terminalFailure);
+    assert.deepEqual(owner.immediate,[],kind);
+    assert.equal(owner.followup.kind,'suppress',kind);
+    const other=await repliesFor(result,terminalFailure,{senderIsOwner:false});
+    assert.equal(other.immediate[0].text,result.meta.error.message);
+    assert.equal(other.followup.payloads[0].text,result.meta.error.message);
+    const text='Календарь отклонил изменение.';
+    const answer=await repliesFor({...result,payloads:[...result.payloads,{text,isError:true}]},terminalFailure);
+    assert.deepEqual(answer.immediate.map(p=>p.text),[text]);
+    assert.deepEqual(answer.followup.payloads.map(p=>p.text),[text]);
+  }
+  const text='Календарь отклонил изменение.';
+  const authored=await repliesFor(await complete(text),terminalFailure);
+  assert.deepEqual(authored.immediate.map(p=>p.text),[text]);
+  assert.deepEqual(authored.followup.payloads.map(p=>p.text),[text]);
+});
+
+test('accepted exceptions stay failed without boilerplate and actionable rejections survive',async()=>{
+  const {handleReplyAgentRunError,handleAgentExecutionError,resolveFollowupCompletion}=await import(join(dist,'agent-runner-run-3xhrTB12.mjs'));
+  const {n:bindReplyInputChannel}=await import(join(dist,'host-private-capabilities-eTr803c9.mjs'));
+  const {t:stateKey}=await import(join(dist,'reply-operation-run-state-BQata21S.mjs'));
+  const cfg={commands:{ownerAllowFrom:['telegram:123']}};
+  const makeTurn=senderIsOwner=>{
+    const run={agentId:'zeus',senderId:'123',senderIsOwner,terminalReplyExpectation:'required'};
+    bindReplyInputChannel(run,'telegram');
+    return {originatingChannel:'telegram',originatingChatType:'direct',originatingChatId:'123',run};
+  };
+  const error=new Error('Unconfirmed write');
+  const failures=[];
+  const replyOperation={abortSignal:new AbortController().signal,fail:(kind,cause)=>failures.push([kind,cause])};
+  const state={},outcomes=[];
+  const immediate=async (senderIsOwner,userTurnAccepted)=>handleReplyAgentRunError(error,{cfg,followupRun:makeTurn(senderIsOwner),
+    userTurnAccepted,opts:{[stateKey]:state,onAgentRunTerminalOutcome:outcome=>outcomes.push(outcome)},resolveVisibleReplyDelivery:async()=>false,replyExpectation:'required',
+    replyOperation,returnWithQueuedFollowupDrain:payload=>payload,sessionCtx:{ChatType:'direct'}});
+  assert.equal((await immediate(false,true)).isError,true);
+  assert.equal(state.suppressTerminalFailureFallback,undefined);
+  assert.equal(await immediate(true,true),undefined);
+  assert.equal(state.suppressTerminalFailureFallback,true);
+  assert.deepEqual(outcomes,['failed']);
+  await assert.rejects(()=>immediate(true,false),error);
+  const internal=await handleAgentExecutionError({turn:{cfg,followupRun:makeTurn(true),replyOperation,sessionCtx:{ChatType:'direct'}},
+    error,state:{pendingLifecycleTerminal:{backstop:{emit(){}}}},modelPatch:{async fail(){}},timing:{logIfSlow(){}}});
+  const rejected={kind:'rejected',payload:internal.payload};
+  assert.equal(resolveFollowupCompletion(rejected).kind,'failed');
+  const result={sourceReplyDeliveryState:'missing'};
+  assert.equal((await repliesFor(result,undefined,{rejected,senderIsOwner:false})).followup.payloads[0].text,internal.payload.text);
+  assert.equal((await repliesFor(result,undefined,{rejected})).followup.kind,'suppress');
+  assert.deepEqual(failures,Array.from({length:4},()=>['run_failed',error]));
+  const text='Передача отклонена.';
+  const actionable={kind:'rejected',payload:{text,isError:true}};
+  assert.deepEqual((await repliesFor(result,undefined,{rejected:actionable})).followup.payloads.map(p=>p.text),[text]);
+});
+
+test('classified provider timeout stays internal only for accepted owner turns',async()=>{
+  const {handleReplyAgentRunError,handleAgentExecutionError,resolveFollowupCompletion}=await import(join(dist,'agent-runner-run-3xhrTB12.mjs'));
+  const {n:FailoverError}=await import(join(dist,'error-Bcp4ZyOv.mjs'));
+  const {n:bindReplyInputChannel}=await import(join(dist,'host-private-capabilities-eTr803c9.mjs'));
+  const {t:stateKey}=await import(join(dist,'reply-operation-run-state-BQata21S.mjs'));
+  const cfg={commands:{ownerAllowFrom:['telegram:123']}};
+  for(const reason of ['timeout','model_not_found']) {
+    const error=new FailoverError('Fixture provider failure',{reason,provider:'fixture',model:'fixture'});
+    const diagnostics=[];
+    const replyOperation={abortSignal:new AbortController().signal,fail:(...args)=>diagnostics.push(args)};
+    const makeTurn=senderIsOwner=>{
+      const run={agentId:'zeus',senderId:'123',senderIsOwner,terminalReplyExpectation:'required'};
+      bindReplyInputChannel(run,'telegram');
+      return {originatingChannel:'telegram',originatingChatType:'direct',originatingChatId:'123',run};
+    };
+    const sessionCtx={ChatType:'direct'};
+    const immediate=async (senderIsOwner,userTurnAccepted)=>{
+      const state={},outcomes=[];
+      const payload=await handleReplyAgentRunError(error,{cfg,followupRun:makeTurn(senderIsOwner),userTurnAccepted,sessionCtx,replyOperation,
+        opts:{[stateKey]:state,onAgentRunTerminalOutcome:outcome=>outcomes.push(outcome)},resolveVisibleReplyDelivery:async()=>false,
+        replyExpectation:'required',returnWithQueuedFollowupDrain:payload=>payload});
+      return {payload,state,outcomes};
+    };
+    const other=await immediate(false,true);
+    assert.equal(other.payload.isError,true);
+    assert.deepEqual((await immediate(true,false)).payload,other.payload);
+    const owner=await immediate(true,true);
+    const execution=await handleAgentExecutionError({turn:{cfg,followupRun:makeTurn(true),replyOperation,sessionCtx},
+      error,state:{pendingLifecycleTerminal:{backstop:{emit:(...args)=>diagnostics.push(args)}}},
+      modelPatch:{async fail(cause){diagnostics.push(['model_patch',cause]);}},timing:{logIfSlow(){}}});
+    const rejected={kind:'rejected',payload:execution.payload};
+    const result={sourceReplyDeliveryState:'missing'};
+    assert.equal(resolveFollowupCompletion(rejected).kind,'failed');
+    const otherQueued=(await repliesFor(result,undefined,{rejected,senderIsOwner:false})).followup;
+    assert.equal(otherQueued.kind,'deliver');
+    assert.deepEqual(otherQueued.payloads,[rejected.payload]);
+    const ownerQueued=(await repliesFor(result,undefined,{rejected})).followup;
+    assert.deepEqual(diagnostics,[...Array.from({length:3},()=>['run_failed',error]),['error',error],['run_failed',error],['model_patch',error]]);
+    if(reason==='timeout') {
+      assert.deepEqual([owner.payload,owner.state.suppressTerminalFailureFallback,owner.outcomes,ownerQueued.kind],
+        [undefined,true,['failed'],'suppress']);
+    } else {
+      assert.deepEqual(owner.payload,other.payload);
+      assert.deepEqual(ownerQueued,otherQueued);
+    }
+  }
+});
+
+test('owner waiting and stranded-delivery notices are not task replies',async()=>{
+  for(const pending of [{yielded:true},{continuationPending:true}]) {
+    const result={meta:pending,sourceReplyDeliveryState:'missing'};
+    const waiting=await repliesFor(result);
+    assert.deepEqual(waiting.completion,{expectation:'required',outcome:'pending'});
+    assert.deepEqual(waiting.immediate,[]);
+    assert.equal(waiting.followup.kind,'suppress');
+    assert.deepEqual(waiting.signals,[]);
+    const other=await repliesFor(result,undefined,{senderIsOwner:false});
+    assert.equal(other.immediate.length,1);
+    assert.equal(other.followup.kind,'deliver');
+  }
+  const text='Проверка продолжается.';
+  const yielded={meta:{yielded:true,yieldAcknowledgment:text},sourceReplyDeliveryState:'missing'};
+  const explicit=await repliesFor(yielded);
+  assert.deepEqual(explicit.completion,{expectation:'required',outcome:'pending'});
+  assert.deepEqual(explicit.immediate,[]);
+  assert.equal(explicit.followup.kind,'suppress');
+  const otherYield=await repliesFor(yielded,undefined,{senderIsOwner:false});
+  assert.deepEqual(otherYield.immediate.map(p=>p.text),[text]);
+  assert.deepEqual(otherYield.followup.payloads.map(p=>p.text),[text]);
+  const child={runId:'child-run',childSessionKey:'agent:zeus:subagent:child',expectsCompletionMessage:true};
+  const childYield=await repliesFor({...yielded,acceptedSessionSpawns:[child]});
+  assert.deepEqual(childYield.immediate,[]);
+  assert.equal(childYield.followup.kind,'suppress');
+  const result={sourceReplyDeliveryState:'missing'};
+  const scope={strandedReplyRetry:true,sourceReplyDeliveryMode:'message_tool_only'};
+  const retry=await repliesFor(result,undefined,scope);
+  assert.deepEqual(retry.immediate,[]);
+  assert.deepEqual(retry.completion,{expectation:'optional',outcome:'silent'});
+  assert.equal(retry.followup.kind,'suppress');
+  const other=await repliesFor(result,undefined,{...scope,senderIsOwner:false});
+  assert.equal(other.immediate[0].isStatusNotice,true);
+  assert.equal(other.followup.payloads[0].isStatusNotice,true);
+  const original=await repliesFor({...result,meta:{finalAssistantVisibleText:'Результат проверки. '.repeat(30)}},undefined,{sourceReplyDeliveryMode:'message_tool_only'});
+  assert.equal(original.followup.kind,'retry-source-delivery');
+  assert.ok(original.followup.run.toolsAllow.every(tool=>tool==='message'));
 });
 
 test('spooled owner controls, Telegram Reply through all three agents and calendar deduplication',async t=>{
@@ -83,7 +294,7 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
   saveInventory();
   const cfg={commands:{ownerAllowFrom:['telegram:123']},agents:{entries:{zeus:{default:true},main:{},seneca:{}}},
     bindings:[{agentId:'zeus',match:{channel:'telegram',accountId:'default'}}],
-    session:{store:join(dir,'{agentId}','sessions.json')},channels:{telegram:{allowFrom:['123'],dmPolicy:'allowlist'}}};
+    session:{},channels:{telegram:{allowFrom:['123'],dmPolicy:'allowlist'}}};
   const registry=empty();
   const plugin=new Dialogue('default',()=> '123',async()=> '');
   registry.channels.push({plugin:{id:'telegram',meta:{},config:{},capabilities:{chatTypes:['direct']}}});
@@ -153,16 +364,18 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
   const requests=[];
   const eventFields={action:'prepare',operation:'create',calendar:'primary',item:'a',summary:'fixture',
     start:'2026-12-24T11:00:00+07:00',end:'2026-12-24T12:00:00+07:00'};
-  let action, silent, admission;
+  let action, silent, admission, ownerOutput;
   const server=createServer(async(req,res)=>{
     let data='';for await(const chunk of req)data+=chunk;
     const body=JSON.parse(data);
     requests.push(body);
-    let text=silent?'NO_REPLY':JSON.stringify(body.input).includes(pixels)?'fixture green':'missing pixels';
+    let text=ownerOutput??(silent?'NO_REPLY':JSON.stringify(body.input).includes(pixels)?'fixture green':'missing pixels');
     if(admission && !action) {
       const output=body.input.findLast(m=>m.type==='function_call_output')?.output;
       const receipt=JSON.parse(JSON.parse(output).result.content[0].text);
-      if(receipt.status==='error')text=receipt.sentBeforeError?'Статус передачи неизвестен.':'Передача отклонена.';
+      assert.equal(receipt.status,admission==='accepted'?'accepted':'error');
+      assert.equal(Boolean(receipt.sentBeforeError),admission==='pending');
+      text=receipt.status==='accepted'||receipt.sentBeforeError?'NO_REPLY':'Передача отклонена.';
     }
     const item={id:'msg_fixture',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[]}]};
     res.writeHead(200,{'Content-Type':'text/event-stream'});
@@ -213,9 +426,9 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
       assert.equal(dispatched[0].attachments[0].content,pixels);
       assert.doesNotMatch(dispatched[0].message,/forged/);
       assert.equal(result.meta.terminalReplyKind,'silent-empty',JSON.stringify(result.payloads));
-      assert.deepEqual(await repliesFor(result),{immediate:[],signals:['silent'],followup:{kind:'suppress',reason:'silent'},
+      assert.deepEqual(await repliesFor(result,undefined,{inputChannel:null}),{immediate:[],signals:['silent'],followup:{kind:'suppress',reason:'silent'},
         completion:{expectation:'optional',outcome:'silent'}});
-      const failure=await repliesFor(result,{text:'Terminal failure',isError:true});
+      const failure=await repliesFor(result,{text:'Terminal failure',isError:true},{inputChannel:null});
       assert.deepEqual(failure.completion,{expectation:'required',outcome:'missing'});
       assert.equal(failure.immediate[0].text,'Terminal failure');
       assert.equal(failure.followup.payloads[0].text,'Terminal failure');
@@ -309,21 +522,52 @@ test('spooled owner controls, Telegram Reply through all three agents and calend
       prepared.add(id);
     }
   }
-  for(const [status,notice] of [['rejected','Передача отклонена.'],['pending','Статус передачи неизвестен.']]) {
-    admission=status;
-    const before=dispatched.length,runId=randomUUID(),agentId='zeus',sessionKey='agent:zeus:photo-fixture';
-    action={id:'sessions_send',args:{sessionKey:'agent:seneca:main',message:'fixture',timeoutSeconds:0}};
-    const result=await run({agentId,sessionId:sessions.get(sessionKey).sessionId,sessionKey,sessionPersistence:'detached',workspaceDir:dir,
-      config:cfg,provider:p.provider,model:p.route,senderIsOwner:true,terminalReplyExpectation:'required',toolsAllow:['sessions_send'],
-      runId,preparedRunAdmission:admit(cfg,runId,agentId,'fixture'),timeoutMs:30000,prompt:'fixture',messageProvider:'telegram'});
-    const reply=await repliesFor(result);
-    assert.equal(dispatched.length-before,1,JSON.stringify({status,payloads:result.payloads,error:result.meta.error,
-      output:requests.at(-1)?.input.findLast(m=>m.type==='function_call_output')?.output}).slice(0,1000));
-    assert.equal(reply.immediate[0].text,notice);
-    assert.equal(reply.followup.payloads[0].text,notice);
-    assert.deepEqual(reply.signals,[]);
-  }
   rmSync(path);
   const missing=await ingress({...message,message_id:102,text:'Добавь в календарь',reply_to_message:upload});
   assert.deepEqual(missing[telegramPhotoInput].factIndexes,[]);
+  const {t:GatewayScheduler}=await import(join(dist,'gateway-scheduler-B_bclMMV.mjs'));
+  const {d:setMcpScheduler}=await import(join(dist,'agent-bundle-mcp-manager-api-CJ5AVec4.mjs'));
+  const scheduler=new GatewayScheduler();
+  t.after(()=>scheduler.stop());
+  await setMcpScheduler(scheduler);
+  cfg.session.dmScope='main';
+  cfg.agents.defaults.thinkingDefault='high';
+  const ownerCases=[{output:'NO_REPLY'},{output:''},{output:'Готово.',reply:'Готово.'},
+    {output:'Не удалось перенести встречи: календарь отклонил изменения.',reply:'Не удалось перенести встречи: календарь отклонил изменения.'},
+    {handoff:'accepted'},{handoff:'rejected',reply:'Передача отклонена.'},{handoff:'pending'},{output:'NO_REPLY',throwsAfterAcceptance:true}];
+  const {r:loadReplyResolver}=await import(join(dist,'dispatch-from-config.runtime.js'));
+  const {getReplyFromConfig}=await loadReplyResolver();
+  const {n:readTerminalOutcome}=await import(join(dist,'agent-run-terminal-outcome-BOQC0T2X.mjs'));
+  for(const [index,{output,reply,handoff,throwsAfterAcceptance}] of ownerCases.entries()) {
+    ownerOutput=output;
+    admission=handoff;
+    if(handoff)action={id:'sessions_send',args:{sessionKey:'agent:seneca:main',message:'fixture',timeoutSeconds:0}};
+    const ownerTurn=await ingress({...message,message_id:1241+index,text:'Сделай проверку'});
+    assert.equal(ownerTurn.SessionKey,'agent:zeus:main');
+    const beforeTurns=requests.length,beforeHandoffs=dispatched.length,finals=[];
+    const dispatchResult=await dispatch({ctx:ownerTurn,cfg,
+      ...(throwsAfterAcceptance?{
+        replyResolver:async(...args)=>{await getReplyFromConfig(...args);throw new Error('Unconfirmed write');},
+        replyOptions:{turnAdoptionLifecycle:{admission:'exclusive',async onAdopted(){}}},
+      }:{}),
+      dispatcher:{getQueuedCounts:()=>({final:finals.length,block:0,tool:0}),getFailedCounts:()=>({final:0,block:0,tool:0}),waitForIdle:async()=>{},
+        sendFinalReply(payload){finals.push(payload.text);return true;}}});
+    if(!handoff)assert.equal(requests.length-beforeTurns,1,JSON.stringify(finals));
+    assert.equal(dispatched.length-beforeHandoffs,handoff?1:0);
+    if(handoff)assert.equal(dispatched[beforeHandoffs].sessionKey,'agent:seneca:main');
+    if(handoff==='pending') {
+      assert.ok(requests.length-beforeTurns>=2);
+      for(const request of requests.slice(beforeTurns+2))assert.equal(request.tools?.length??0,0);
+    }
+    assert.deepEqual(finals,reply?[reply]:[]);
+    assert.equal(dispatchResult.queuedFinal,Boolean(reply));
+    if(!reply) {
+      assert.notEqual(dispatchResult.observedReplyDelivery,true);
+      assert.equal(dispatchResult.deliberateSilentTerminalReply,true);
+    }
+    if(throwsAfterAcceptance) {
+      assert.equal(dispatchResult.suppressTerminalFailureFallback,true);
+      assert.equal(readTerminalOutcome(dispatchResult),'failed');
+    }
+  }
 });

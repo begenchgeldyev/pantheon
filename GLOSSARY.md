@@ -33,6 +33,10 @@ _Avoid_: route, allowlist entry, connection
 Zeus passing the owner's exact words to a specialist, with any current photos as structured attachments and other attached files as references. An explicitly requested fact passed directly between specialists is also a hand-off.
 _Avoid_: delegation, transfer, tell
 
+**Confirmed task failure**:
+Zeus or a specialist has established that the owner's request could not be fulfilled. A missing reply alone says nothing about whether the work succeeded.
+_Avoid_: missing reply, failed send, uncertain outcome
+
 **Native vision**:
 The answering god sees the image itself. When Zeus hands a photo to a specialist, both see the original image independently; a caption or another god's description alone does not count.
 _Avoid_: photo forwarding, caption reading
