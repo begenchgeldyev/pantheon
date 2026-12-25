@@ -249,9 +249,25 @@ async function runCommandPreflightMaintenance(params) {''',
          '\t\t...getObservedReplyDelivery() ? { observedReplyDelivery: true } : {},\n'
          '\t\t...state.replyOperationRunState.suppressTerminalFailureFallback ? { suppressTerminalFailureFallback: true } : {},'),
     ),
+    "agent-runner-failure-reply-CxNfPykt.mjs": (
+        "6110d25e5ca2de9872497fe11ff28f0f6e9bdf4dff1852eb7cc3865833394a99",
+        _import("markSyntheticOwnerFailure"),
+        ('\t\ttext: classifiedFailure,\n\t\tisGenericRunnerFailure: false',
+         '\t\ttext: classifiedFailure,\n\t\tisGenericRunnerFailure: false,\n'
+         '\t\tisProviderTimeout: failoverFacts.reason === "timeout" && failoverFacts.code !== "incomplete_tool_call"'),
+        ('\treturn markAgentRunFailureReplyPayload({\n\t\ttext: externalRunFailureReply.text,\n'
+         '\t\t...externalRunFailureReply.presentation ? { presentation: externalRunFailureReply.presentation } : {}\n\t});',
+         '\tconst payload = {\n\t\ttext: externalRunFailureReply.text,\n'
+         '\t\t...externalRunFailureReply.presentation ? { presentation: externalRunFailureReply.presentation } : {}\n\t};\n'
+         '\treturn markAgentRunFailureReplyPayload(externalRunFailureReply.isProviderTimeout ? markSyntheticOwnerFailure(payload) : payload);'),
+    ),
     "agent-runner-run-3xhrTB12.mjs": (
         "5344d4c454b85aea9255f33a267df9100a23c4aa8a6a68cdd9e457025972534c",
         _import("allowMissingOwnerReply, isOwnerPrivateTelegramZeus, markSyntheticOwnerFailure, ownerFailurePresentation"),
+        ('\tif (knownFailurePayload) {',
+         '\tconst suppressKnownFailure = knownFailurePayload && !ownerFailurePresentation(knownFailurePayload) && !isHeartbeat &&\n'
+         '\t\tcontext.userTurnAccepted && !replyOperation.abortSignal.aborted && isOwnerPrivateTelegramZeus(context.followupRun, context.cfg);\n'
+         '\tif (knownFailurePayload && !suppressKnownFailure) {'),
         ('\t\treturn returnWithQueuedFollowupDrain(buildTerminalAgentRunFailureReplyPayload({\n\t\t\treplyExpectation,',
          '\t\tif (context.userTurnAccepted && isOwnerPrivateTelegramZeus(context.followupRun, context.cfg)) {\n'
          '\t\t\tconst state = resolveReplyOperationRunState(context.opts);\n'
@@ -259,8 +275,12 @@ async function runCommandPreflightMaintenance(params) {''',
          '\t\t\tcontext.opts?.onAgentRunTerminalOutcome?.("failed");\n'
          '\t\t\treturn returnWithQueuedFollowupDrain(void 0);\n'
          '\t\t}\n\t\treturn returnWithQueuedFollowupDrain(buildTerminalAgentRunFailureReplyPayload({\n\t\t\treplyExpectation,'),
+        ('const settleFailure = async (payload, isGenericRunnerFailure = false) => {',
+         'const settleFailure = async (payload, isGenericRunnerFailure = false, isProviderTimeout = false) => {'),
         ('\t\t\tpayload: markAgentRunFailureReplyPayload(payload),',
-         '\t\t\tpayload: markAgentRunFailureReplyPayload(isGenericRunnerFailure ? markSyntheticOwnerFailure(payload) : payload),'),
+         '\t\t\tpayload: markAgentRunFailureReplyPayload(isGenericRunnerFailure || isProviderTimeout ? markSyntheticOwnerFailure(payload) : payload),'),
+        ('}, !failureSummary && !isContextOverflow && (externalRunFailureCandidate?.isGenericRunnerFailure ?? !turn.isHeartbeat));',
+         '}, !failureSummary && !isContextOverflow && (externalRunFailureCandidate?.isGenericRunnerFailure ?? !turn.isHeartbeat), externalRunFailureCandidate?.isProviderTimeout);'),
         ('payload: buildTerminalAgentRunFailureReplyPayload({\n\t\t\t\t\tisHeartbeat,\n\t\t\t\t\treplyExpectation: terminalReplyExpectation,\n\t\t\t\t\tvisibleReplyDelivered\n\t\t\t\t})',
          'payload: markSyntheticOwnerFailure(buildTerminalAgentRunFailureReplyPayload({\n\t\t\t\t\tisHeartbeat,\n\t\t\t\t\treplyExpectation: terminalReplyExpectation,\n\t\t\t\t\tvisibleReplyDelivered\n\t\t\t\t}))'),
         ('\tawait turnAdoptionLifecycle?.onAdopted();',

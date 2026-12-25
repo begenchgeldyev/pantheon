@@ -195,6 +195,54 @@ test('accepted exceptions stay failed without boilerplate and actionable rejecti
   assert.deepEqual((await repliesFor(result,undefined,{rejected:actionable})).followup.payloads.map(p=>p.text),[text]);
 });
 
+test('classified provider timeout stays internal only for accepted owner turns',async()=>{
+  const {handleReplyAgentRunError,handleAgentExecutionError,resolveFollowupCompletion}=await import(join(dist,'agent-runner-run-3xhrTB12.mjs'));
+  const {n:FailoverError}=await import(join(dist,'error-Bcp4ZyOv.mjs'));
+  const {n:bindReplyInputChannel}=await import(join(dist,'host-private-capabilities-eTr803c9.mjs'));
+  const {t:stateKey}=await import(join(dist,'reply-operation-run-state-BQata21S.mjs'));
+  const cfg={commands:{ownerAllowFrom:['telegram:123']}};
+  for(const reason of ['timeout','model_not_found']) {
+    const error=new FailoverError('Fixture provider failure',{reason,provider:'fixture',model:'fixture'});
+    const diagnostics=[];
+    const replyOperation={abortSignal:new AbortController().signal,fail:(...args)=>diagnostics.push(args)};
+    const makeTurn=senderIsOwner=>{
+      const run={agentId:'zeus',senderId:'123',senderIsOwner,terminalReplyExpectation:'required'};
+      bindReplyInputChannel(run,'telegram');
+      return {originatingChannel:'telegram',originatingChatType:'direct',originatingChatId:'123',run};
+    };
+    const sessionCtx={ChatType:'direct'};
+    const immediate=async (senderIsOwner,userTurnAccepted)=>{
+      const state={},outcomes=[];
+      const payload=await handleReplyAgentRunError(error,{cfg,followupRun:makeTurn(senderIsOwner),userTurnAccepted,sessionCtx,replyOperation,
+        opts:{[stateKey]:state,onAgentRunTerminalOutcome:outcome=>outcomes.push(outcome)},resolveVisibleReplyDelivery:async()=>false,
+        replyExpectation:'required',returnWithQueuedFollowupDrain:payload=>payload});
+      return {payload,state,outcomes};
+    };
+    const other=await immediate(false,true);
+    assert.equal(other.payload.isError,true);
+    assert.deepEqual((await immediate(true,false)).payload,other.payload);
+    const owner=await immediate(true,true);
+    const execution=await handleAgentExecutionError({turn:{cfg,followupRun:makeTurn(true),replyOperation,sessionCtx},
+      error,state:{pendingLifecycleTerminal:{backstop:{emit:(...args)=>diagnostics.push(args)}}},
+      modelPatch:{async fail(cause){diagnostics.push(['model_patch',cause]);}},timing:{logIfSlow(){}}});
+    const rejected={kind:'rejected',payload:execution.payload};
+    const result={sourceReplyDeliveryState:'missing'};
+    assert.equal(resolveFollowupCompletion(rejected).kind,'failed');
+    const otherQueued=(await repliesFor(result,undefined,{rejected,senderIsOwner:false})).followup;
+    assert.equal(otherQueued.kind,'deliver');
+    assert.deepEqual(otherQueued.payloads,[rejected.payload]);
+    const ownerQueued=(await repliesFor(result,undefined,{rejected})).followup;
+    assert.deepEqual(diagnostics,[...Array.from({length:3},()=>['run_failed',error]),['error',error],['run_failed',error],['model_patch',error]]);
+    if(reason==='timeout') {
+      assert.deepEqual([owner.payload,owner.state.suppressTerminalFailureFallback,owner.outcomes,ownerQueued.kind],
+        [undefined,true,['failed'],'suppress']);
+    } else {
+      assert.deepEqual(owner.payload,other.payload);
+      assert.deepEqual(ownerQueued,otherQueued);
+    }
+  }
+});
+
 test('owner waiting and stranded-delivery notices are not task replies',async()=>{
   for(const pending of [{yielded:true},{continuationPending:true}]) {
     const result={meta:pending,sourceReplyDeliveryState:'missing'};
