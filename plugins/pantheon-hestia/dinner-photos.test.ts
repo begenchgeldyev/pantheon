@@ -1,5 +1,6 @@
 import {afterEach,expect,spyOn,test} from 'bun:test';
 import * as Module from 'node:module';
+import {namedPhotos,previousPlaces} from './photos.ts';
 import * as images from '../../deploy/image-reply.mjs';
 import {Bridge,type Settings} from './bridge.ts';
 import {start} from './index.ts';
@@ -11,6 +12,7 @@ const dishes=[
   ['shrimp_pasta','паста с креветками','shrimp pasta'],['chicken_teriyaki','курица терияки с рисом','chicken teriyaki with rice'],
   ['shawarma','домашняя шаурма','shawarma'],['pizza','пицца','pizza'],['pilaf','плов','pilaf'],['omelette','омлет','omelette'],
 ];
+const places=['Example Villa','Unawatuna Beach','Jungle Beach','Dalawella Beach','Wijaya Beach','Японская пагода мира','Форт Галле'];
 const jpeg=(index:number)=>Buffer.from([255,216,255,224,index,255,217]);
 const failure='Сами фотографии прикрепить не получилось.';
 const links=failure+' Нажмите на название блюда.\nПаста с креветками\n'+
@@ -32,7 +34,8 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
     if(u.hostname==='commons.wikimedia.org'){
       const query=u.searchParams.get('gsrsearch')!;
       queries.push(query);
-      const i=dishes.findIndex(([,,label])=>query===label+' filetype:bitmap');
+      const place=places.findIndex(name=>query===name+' filetype:bitmap');
+      const i=place>=0?30+place:dishes.findIndex(([,,label])=>query===label+' filetype:bitmap');
       const pages=i<0||missing.includes(i)?[]:[i,i+10,i+20].map((id,index)=>{
         const name='Example_'+id+'.jpg';
         return {index,title:'File:'+name,imageinfo:[{mime:'image/jpeg',
@@ -945,4 +948,63 @@ test('invalid, skipped and search calls cannot turn a photo follow-up into model
   await f.turn(bare,links,{op:'search',args:{kind:'food',subjects:['tea']}});
   expect(f.sent.map(x=>x.body.text)).toEqual(fallback);
   expect(f.queries).toEqual([]);
+});
+
+for(const format of ['messages','responses'] as const){
+  test(format+' travel follow-up recovers the marked places even when the assistant only offers maps',async()=>{
+    const f=await fixture([30],format);
+    const previous=['Ваш отель — **Example Villa, Унаватуна (Unawatuna)**',
+      ...places.slice(1).map(place=>'- **'+place+'** — описание.'),
+      '**Что посмотреть за день**','- **Beach Hotel 79998887766** — телефон.'].join('\n');
+    await f.turn('Что посмотреть рядом с отелем?',previous);
+    await f.turn('Дай мне фотографии, я хочу сравнить места','Вот карты https://www.google.com/maps/search/?x');
+    expect(f.queries).toEqual(places.map(name=>name+' filetype:bitmap'));
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
+    const album=JSON.parse(f.sent[0].body.get('media'));
+    expect(album.map((item:any)=>item.caption.split(' · ')[0])).toEqual(places.slice(1));
+    expect(f.sent[1].body.text).toContain('Example Villa');
+    expect(f.sent[1].body.text).not.toContain('блюд');
+    await f.turn('Дай мне фотографии этих мест',links,undefined,78);
+    expect(f.queries).toHaveLength(places.length);
+    expect(f.sent[0].body.text).not.toContain('блюд');
+  });
+}
+
+test('photo names work without a catalogue, including names outside the travel examples',async()=>{
+  const f=await fixture();
+  const result=await f.turn('Покажи фото этих мест',links,{op:'photo',args:{names:places}});
+  expect(result).toEqual({status:'ok',data:{attached:7}});
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup']);
+  expect(JSON.parse(f.sent[0].body.get('media'))).toHaveLength(7);
+  expect(f.prompt).toContain('photo {names:');
+  await f.turn('Покажи фото рамена',links,{op:'photo',args:{names:['Shoyu ramen']}});
+  expect(f.queries.at(-1)).toBe('Shoyu ramen filetype:bitmap');
+  expect(f.sent.map(x=>x.body.text)).toEqual(['Не нашла подходящего фото.']);
+  await f.turn('Покажи фото Jungle Beach','NO_REPLY',{op:'photo',args:{names:['Jungle Beach']}});
+  expect(f.sent.map(x=>x.method)).toEqual(['sendPhoto']);
+});
+
+test('reject the whole free-name selection before lookup, including unsolicited queries and meal overrides',async()=>{
+  const f=await fixture();
+  const names=['Jungle Beach'];
+  for(const args of [{names:[]},{names:[...names,'jungle beach']},{names:[...names,null]},
+    {names:Array.from({length:11},(_,i)=>'Island '+i)},{names,generate:true},{names,count:3},{names,target:22},
+    ...['https://example.org','/tmp/file','@user','Beach\nsecret','код 123456','Hotel 9999999999','мой пароль'].map(s=>({names:[...names,s]}))]){
+    expect((await f.turn('Покажи фотографии мест','Уточни название?',{op:'photo',args})).status).toBe('denied');
+  }
+  for(const text of ['Как дела?','Не присылай фото','Пожалуйста, без фото']){
+    expect((await f.turn(text,'Хорошо',{op:'photo',args:{names}})).status).toBe('denied');
+  }
+  expect(f.queries).toEqual([]);
+  await f.suggest([0]);
+  expect((await f.turn(bare,links,{op:'photo',args:{names}})).status).toBe('denied');
+  await f.photos([0]);
+});
+
+test('photo names exclude participant labels and map URLs, and bound a single album',()=>{
+  const names=Array.from({length:10},(_,i)=>'Island '+i);
+  expect(namedPhotos({names})).toHaveLength(10);
+  expect(namedPhotos({names:['Лена Beach']},['Лена'])).toBeUndefined();
+  expect(previousPlaces('**Лена Beach** и [Galle Fort](https://maps.example.org/private)',['Лена'])).toEqual(['Galle Fort']);
+  expect(previousPlaces('**Лена Beach** и уютный отель с видом на океан',['Лена'])).toBeUndefined();
 });

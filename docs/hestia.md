@@ -9,11 +9,20 @@ code, not about a Telegram account, a provider subscription or delivery.
 
 ## Image replies
 
-Stage the gateway and plugin together. `hestia` operation `photo` takes
+When a participant asks for photos, use `photo` with
+`{names:["Copacabana Beach","Sugarloaf Mountain"]}` for public subjects.
+No catalogue entry or extra confirmation is needed. Supply 1–10 distinct
+short public names, in order, without commentary, participant names, links
+or other arguments. Each name goes to Wikimedia Commons for one example.
+Hestia sends the matches in one photo or album and identifies missing
+subjects. If the model skips the call on a short follow-up, the plugin
+can recover clearly marked place names from the previous answer in the
+same topic. See [ADR 0022](adr/0022-hestia-public-photos.md).
+
+For a catalogue entry or a built-in dish, `photo` also takes
 `{subject:"fried_rice"}` for a public example, or adds `count:2` or `count:3`
 for an album. The subject must name a reviewed `terms` key or a built-in
-[dish](../deploy/image-reply.mjs). Add missing dishes to `terms` using public
-names only. If the meal is ambiguous, ask which one. Tool success confirms
+[dish](../deploy/image-reply.mjs). Use `names` for dishes outside the catalogue. If the meal is ambiguous, ask which one. Tool success confirms
 preparation only.
 
 After a list of dishes, resolve «Дай фотографии» from the current topic.
@@ -23,7 +32,7 @@ for «паста с креветками», «курица терияки с р�
 
 - For 4–6 dishes, skip lookup and number the original choices. Ask for 1–3
   by number or name. Resolve «2 и 5» against that list in the same topic.
-  For longer lists or unsupported dishes, ask a specific question using
+  For longer lists of catalogue dishes, ask a specific question using
   names from the list.
 - For 1–3 dishes, look up one Wikimedia Commons example per dish. Reply
   in the original topic with one Telegram photo or an album for multiple

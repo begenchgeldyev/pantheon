@@ -7,6 +7,7 @@ import {Bridge,helper,operations,type Settings} from './bridge.ts';
 import {active} from './admission.ts';
 import {prepareMedia,voiceReply,type MediaContext} from './media.ts';
 import {deliver} from './outbound.ts';
+import {namedPhotos,previousPlaces,wantsPhotos} from './photos.ts';
 import {Providers,privateText,type Photo} from './providers.ts';
 import {startScheduler,tick} from './scheduler.ts';
 import type {Data,Result,TrustedTurn} from './contracts.ts';
@@ -34,7 +35,7 @@ type StoreTurn=ReturnType<StoreChecks['begin']>;
 type Entry={store:StoreTurn;turn:TrustedTurn;msg:Message;research?:Research;issue?:IssueRequest};
 type Status={setQueued():Promise<void>;setThinking():Promise<void>;setTool():Promise<void>;idle():Promise<void>;finish(outcome:string):Promise<void>};
 type Run={entry:Entry;media?:MediaContext;timer:ReturnType<typeof setTimeout>;ready:boolean;status:Status;
-  films?:Selection;lookup?:AbortController;evidence?:Evidence;failed?:string;photos?:Photo[];photoNote?:string;photoOnly?:{subjects?:string[]};
+  films?:Selection;lookup?:AbortController;evidence?:Evidence;failed?:string;photos?:Photo[];photoNote?:string;photoOnly?:{subjects?:string[];places?:string[]};
   basket?:Basket;basketQuestion?:string;issueReply?:string;finishing?:boolean;photoQuestionPending?:boolean;timedOut?:boolean;ending?:boolean;tripResult?:string};
 type Agent={run:(params:{sessionKey:string;message:string;idempotencyKey:string;deliver:false;extraSystemPrompt:string})=>
   Promise<{sessionKey?:string;runId:string}>};
@@ -67,7 +68,8 @@ budget.cashback {ref,revision,recipient:ID,expected?,received?,expectedDate?,rec
 Для отчёта о кешбэке вызови budget.totals и покажи отдельно уплаченное (kopecks), полученный кешбэк (cashback.received), фактические расходы (cashback.net), сколько ещё ждём (cashback.expected) и прогноз расходов (cashback.forecast). Только полученное уменьшает фактические расходы, остаток уменьшает лишь прогноз. Поездку, плательщика и дату определяет покупка. Для pending и при фильтре category кешбэк не учитывается.
 Для просьбы вести расходы поездки в этой теме вызови budget.trip {trip:название поездки} до поиска, для остановки — {trip:null}. Если название неясно, уточни. Успех только при status:ok. Сбой учёта не отменяет поиск. Учитывай только совершённые покупки, не цены из поиска. В budget.add без trip применяется поездка темы (activeTrip), trip:null исключает покупку из поездки. Для итога путешествия вызови budget.totals с trip, укажи категории и плательщиков (payers) в копейках, pending отдельно в исходных валютах. В ответе переведи копейки в рубли.
 search {kind:flights/concert/hotel/series/film/food/travel/general,subjects:ключи каталога[],month?:YYYY-MM}. watch.start {criteria:как search,threshold:число или null,once:boolean,deadline,cadence?}, change {ref,revision,cadence}, stop {ref,revision}.
-На «Дай фотографии» возьми предыдущий список блюд из переписки в этой теме. Вызови photo {subjects:[ключи]} один раз, без search, ссылок, count и generate. Передай 1–6 разных ключей в исходном порядке. Для 1–3 будет по одному фото, для 4–6 инструмент сам задаст вопрос из data.question (clarify), заверши NO_REPLY. На ответ «2 и 5» или названия возьми именно выбранные блюда из этого вопроса в истории текущей темы, вызови photo с их ключами в порядке выбора. Если блюд больше шести или не все есть в каталоге, перечисли варианты из переписки и спроси, какие 1–3 показать по названию или номеру. Не подменяй блюда похожими.
+По просьбе о фото мест, отелей, пляжей, достопримечательностей или других объектов сразу вызови photo {names:["Copacabana Beach","Sugarloaf Mountain"]} с нужными публичными названиями. Каталог для names не нужен. На «Дай мне фотографии» возьми названия из последнего ответа в этой теме. Передай 1–10 разных названий в исходном порядке, лучше на языке источника, без личных данных, адресов, ссылок, описаний и других полей. По одному снимку на название. Не заменяй фото ссылками на карты или поиск. При ok или failed заверши NO_REPLY.
+После списка блюд с ключами на «Дай фотографии» возьми предыдущий список блюд из переписки в этой теме. Вызови photo {subjects:[ключи]} один раз, без search, ссылок, count и generate. Передай 1–6 разных ключей в исходном порядке. Для 1–3 будет по одному фото, для 4–6 инструмент сам задаст вопрос из data.question (clarify), заверши NO_REPLY. На ответ «2 и 5» или названия возьми именно выбранные блюда из этого вопроса в истории текущей темы, вызови photo с их ключами в порядке выбора. Для блюд без ключа используй names. Если блюд с ключами больше шести, перечисли варианты из переписки и спроси, какие 1–3 показать по названию или номеру. Не подменяй блюда похожими.
 photo {subject:ключ каталога,count?:1–3,generate?:true} — приложить к ответу фото из интернета, в том числе по своей инициативе, если полезно. Для «Скинь фотографию ужина» выбери предложенное в этой теме блюдо, например fried_rice. Это пример, а не снимок вашего ужина. Если неясно, уточни. generate:true — только по прямой просьбе нарисовать, один рисунок. Подпись и источник добавятся автоматически. Если нужен только снимок, заверши NO_REPLY. Не заявляй о доставке.
 Фото прикладывай только через photo. Не пиши MEDIA: и прямые ссылки на картинки в тексте ответа. Если фото приложить не удалось, скажи об этом коротко.
 Для подбора фильмов предложи несколько названий с краткими причинами. Уточнения и отказы действуют только в этой теме, не записывай их в память. Для афиши вызови search с kind:film и ключом города из каталога, если город известен. Не передавай вкусы и отклонённые варианты.
@@ -141,7 +143,8 @@ function withoutMediaLinks(text:string){
 // Keep ordinary research intact. A bare photo follow-up must never become
 // a search response, even if the model skips photo or supplies invalid keys.
 function asksForPhotos(text:string){
-  return /^(?:а )?(?:пожалуйста[, ]+)?(?:(?:дай|покажи|пришли|скинь|отправь|можно)[, ]+)?(?:пожалуйста[, ]+)?(?:фото|фотографии|фотографию|фотки|фотку|снимки|снимок)(?: (?:ужина|этих блюд|блюд))?(?:[, ]+пожалуйста)?[.!?…]*$/iu.test(text.trim().replace(/\s+/gu,' '));
+  const request=text.trim().replace(/\s+/gu,' ').replace(/, (?:я |мы |мне |нам |а то |потому что |чтобы ).+$/iu,'');
+  return /^(?:а )?(?:пожалуйста[, ]+)?(?:(?:дай|покажи|пришли|скинь|отправь|можно)[, ]+)?(?:мне |нам )?(?:пожалуйста[, ]+)?(?:фото|фотографии|фотографию|фотки|фотку|снимки|снимок)(?: (?:ужина|этих блюд|блюд|этих мест|мест|этих пляжей|этих отелей))?(?:[, ]+пожалуйста)?[.!?…]*$/iu.test(request);
 }
 
 const photoQuestion='Какие 1–3 блюда показать на фото? Укажите названия или номера.';
@@ -523,6 +526,10 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
       bridge.resolvePhotoChoice(turn,!!pending&&!!photoOnly?.subjects);
       run.photoQuestionPending=!!pending;
       run.photoOnly=photoOnly;
+      if(run.photoOnly&&!run.photoOnly.subjects&&!/ужина|блюд/iu.test(entry.msg.text??'')){
+        const previous=history.at(-1);
+        if(previous?.role==='assistant')run.photoOnly.places=previousPlaces(historyText(previous.content),settings.participantNames);
+      }
     }
     user.content.push(...blocks);run.ready=true;void run.status.setThinking();
     return true;
@@ -533,8 +540,11 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
         !input.args||Object.getPrototypeOf(input.args)!==Object.prototype)return denied;
     const {op,args}=input;
     if(run.photoQuestionPending&&run.photoOnly?.subjects&&op!=='photo')return denied;
-    const requests=op==='photo'?photoRequests(args,msg,settings.terms):undefined;
+    const named=op==='photo'&&Object.hasOwn(args,'names');
     const expected=run.photoOnly?.subjects;
+    if(named&&(expected||!wantsPhotos(bridge.participantText(turn))||msg.forward_origin||msg.forward_from||msg.forward_date))return denied;
+    const requests=named?namedPhotos(args,settings.participantNames):
+      op==='photo'?photoRequests(args,msg,settings.terms):undefined;
     if(requests&&expected){
       const keys=args.subjects??[args.subject];
       if(keys.length!==expected.length||expected.some((key,i)=>keys[i]!==key))return denied;
@@ -587,8 +597,8 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
       return {status:'ok',data:{review:basket.review}};
     }
     if(requests){
-      if(Object.hasOwn(args,'subjects'))run.photoOnly??={};
-      if(requests.length>3){
+      if(named||Object.hasOwn(args,'subjects'))run.photoOnly??={};
+      if(!named&&requests.length>3){
         const question=renderPhotoQuestion(requests);
         run.photos=[];
         run.photoNote=question;
@@ -598,19 +608,24 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
       const current=async()=>!lookup.signal.aborted&&await bridge.current(turn,run.entry.research)&&find(ctx)===run;
       try{
         const photos:Photo[]=[],missing:string[]=[];
-        for(const request of requests){
-          // A legacy subject/count call can also match a single selected dish.
-          const found=await illustrate(expected?{...request,count:1}:request,current);
+        // Bound simultaneous downloads and preserve the original order.
+        const width=named?3:1;
+        for(let i=0;i<requests.length;i+=width){
+          const batch=requests.slice(i,i+width);
+          const results=await Promise.all(batch.map((request:typeof requests[number])=>
+            illustrate(expected?{...request,count:1}:request,current)));
           if(!await current())return denied;
-          if(found.length)photos.push(...found);
-          else missing.push(request.name);
+          for(const [j,found] of results.entries()){
+            if(found.length)photos.push(...found);
+            else missing.push(batch[j].name);
+          }
         }
         run.photos=photos;
         if(!photos.length){
           run.photoNote=requests[0].generate?'Не удалось создать изображение.':'Не нашла подходящего фото.';
           return {status:'failed',data:{}};
         }
-        if(missing.length)run.photoNote='Не нашла фото для '+(missing.length===1?'блюда':'блюд')+' «'+missing.join('», «')+'».';
+        if(missing.length)run.photoNote='Не нашла фото для «'+missing.join('», «')+'».';
         return {status:'ok',data:{attached:photos.length,...missing.length&&{missing}}};
       }finally{delete run.lookup}
     }
@@ -684,8 +699,9 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
           return;
         }
       }
-      if(!run.photos&&run.photoOnly?.subjects&&!aborted&&!event.pantheonInterrupted){
-        const result=await act(ctx,run,{op:'photo',args:{subjects:run.photoOnly.subjects}});
+      const {subjects,places}=run.photoOnly??{};
+      if(!run.photos&&(subjects||places)&&!aborted&&!event.pantheonInterrupted){
+        const result=await act(ctx,run,{op:'photo',args:subjects?{subjects}:{names:places}});
         if(result.status==='denied')return;
       }
       const reply=aborted||event.pantheonInterrupted?undefined:bridge.flight(turn,true);
@@ -711,7 +727,7 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
           if(text.length>4096)text='';
         }
       }else if(run.photoOnly&&(containsPhotoLink(text)||!text.includes('?')||text.length>4096)){
-        text=photoQuestion;
+        text=/блюд|ужин/iu.test(msg.text??'')||/какие блюда/iu.test(text)?photoQuestion:'Что показать на фото? Укажите названия.';
       }
       if(['NO_REPLY','REPLY_SKIP'].includes(text))text='';
       // A genuine photo choice can also settle a different, earlier edit.

@@ -1,3 +1,4 @@
+import {albumLimit} from './photos.ts';
 import {participantLabels} from './availability.ts';
 import {openSync,closeSync,constants,fstatSync,readFileSync,realpathSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -159,7 +160,7 @@ export class Providers {
     const matches=(row:any)=>String(row?.chat?.id)===forum && Number.isSafeInteger(row.message_id) && row.message_id>0 &&
       String(row.message_thread_id??1)===(topic==='general'?'1':topic);
     if(part.kind==='photo'){
-      if(!target.message||!photos?.length||photos.length>3)return 'failed';
+      if(!target.message||!photos?.length||photos.length>albumLimit)return 'failed';
       const form=new FormData(),single=photos.length===1;
       for(const [k,v] of Object.entries(body))form.set(k,String(v));
       const media=photos.map(({data,caption},i)=>{
