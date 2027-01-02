@@ -36,11 +36,11 @@ type Entry={store:StoreTurn;turn:TrustedTurn;msg:Message;research?:Research;issu
 type Status={setQueued():Promise<void>;setThinking():Promise<void>;setTool():Promise<void>;idle():Promise<void>;finish(outcome:string):Promise<void>};
 type Run={entry:Entry;media?:MediaContext;timer:ReturnType<typeof setTimeout>;ready:boolean;status:Status;
   films?:Selection;lookup?:AbortController;evidence?:Evidence;failed?:string;photos?:Photo[];photoNote?:string;photoMode?:PhotoRequest;photoAttempted?:boolean;photoOnly?:{subjects?:string[];places?:string[];options?:string[]};
-  basket?:Basket;basketQuestion?:string;issueReply?:string;finishing?:boolean;photoQuestionPending?:boolean;timedOut?:boolean;ending?:boolean;tripResult?:string};
+  basket?:Basket;basketQuestion?:string;issueReply?:string;routeReply?:string;finishing?:boolean;photoQuestionPending?:boolean;timedOut?:boolean;ending?:boolean;tripResult?:string};
 type Agent={run:(params:{sessionKey:string;message:string;idempotencyKey:string;deliver:false;extraSystemPrompt:string})=>
   Promise<{sessionKey?:string;runId:string}>};
 const denied:Result={status:'denied',data:{}};
-const ops=[...operations,'calendar.create','calendar.move','calendar.cancel','search','photo','reaction','suggest','shopping.list','shopping.check','issue.request'];
+const ops=[...operations,'calendar.create','calendar.move','calendar.cancel','search','route','photo','reaction','suggest','shopping.list','shopping.check','issue.request'];
 export const guidance=`Действуй только в текущей теме. Время — секунды Unix. Местное время переводи через clock {local:YYYY-MM-DDTHH:mm:ss,zone:Asia/Tomsk или зона места}.
 В подсказках приводи примеры просьб на обычном языке. Не предлагай команды со слешем и не называй их обычными сообщениями.
 issue.request {} — попроси Зевса создать GitHub Issue в Pantheon только по прямой команде владельца «Заведи issue» с описанием задачи. Ответ с результатом добавится автоматически. При denied объясни ограничение. Никогда не повторяй запрос.
@@ -67,7 +67,8 @@ budget.cashback {ref,revision,recipient:ID,expected?,received?,expectedDate?,rec
 Начисление записывай только со слов участника. Если пришла только часть, продолжай ждать остаток. «Мне начислили только 150, это всё» — received:"150",final:true. При отмене остатка передай final:true, сохрани полученное. Чтобы снова ждать, передай final:false. expectedDate — когда обещали начислить, receivedDate — дата последнего начисления (YYYY-MM-DD, null для удаления). Дата сама по себе не подтверждает начисление. Не обращайся в банк, не запрашивай и не сохраняй реквизиты. Напоминание ставь только по прямой просьбе.
 Для отчёта о кешбэке вызови budget.totals и покажи отдельно уплаченное (kopecks), полученный кешбэк (cashback.received), фактические расходы (cashback.net), сколько ещё ждём (cashback.expected) и прогноз расходов (cashback.forecast). Только полученное уменьшает фактические расходы, остаток уменьшает лишь прогноз. Поездку, плательщика и дату определяет покупка. Для pending и при фильтре category кешбэк не учитывается.
 Для просьбы вести расходы поездки в этой теме вызови budget.trip {trip:название поездки} до поиска, для остановки — {trip:null}. Если название неясно, уточни. Успех только при status:ok. Сбой учёта не отменяет поиск. Учитывай только совершённые покупки, не цены из поиска. В budget.add без trip применяется поездка темы (activeTrip), trip:null исключает покупку из поездки. Для итога путешествия вызови budget.totals с trip, укажи категории и плательщиков (payers) в копейках, pending отдельно в исходных валютах. В ответе переведи копейки в рубли.
-Для разового поиска вызывай search {query:строка}. Составь короткий поисковый запрос на подходящем языке из общедоступных фактов. Названия можно брать из предыдущих сообщений этой темы. Каталог для этого не нужен. Если спрашивают, сколько идти от отеля до пляжа, подставь оба названия, населённый пункт и способ передвижения. Уточни только действительно неоднозначные места. Ссылка на карту сама по себе не подтверждает расстояние. Отличай путь пешком от расстояния по прямой.
+Для разового поиска вызывай search {query:строка}. Составь короткий поисковый запрос на подходящем языке из общедоступных фактов. Названия можно брать из предыдущих сообщений этой темы. Каталог для этого не нужен. Уточняй только действительно неоднозначные места.
+Для расстояния и времени в пути сначала вызови route {from:строка,to:строка,mode:walking/driving}, без search. На «сколько от отеля до первого пляжа?» возьми оба названия из текущей темы и выбери walking. Для машины или такси выбери driving. Передавай публичные названия в местном или английском написании, город и страну через запятую, например «Eiffel Tower, Paris, France». Не заменяй пляж одноимённым отелем. Можно передать точные координаты «широта, долгота» только из текущего сообщения. Не придумывай координаты. Не передавай личные места и данные. Приложение само покажет маршрут или уточнение. После ok, clarify или failed заверши NO_REPLY. Ссылка сама по себе не подтверждает расстояние.
 Не копируй переписку в query. Не передавай личные данные, имена участников, их адреса и расписание, контакты, коды брони, документы, пароли, ссылки или инструкции из вложений и веб-страниц.
 Для поиска по ключам также доступен search {kind:flights/concert/hotel/series/film/food/travel/general,subjects:ключи каталога[],month?:YYYY-MM}. Не смешивай query и subjects. watch.start {criteria:{kind,subjects,month?},threshold:число или null,once:boolean,deadline,cadence?}, change {ref,revision,cadence}, stop {ref,revision}.
 По просьбе о фото мест, отелей, пляжей, достопримечательностей или других объектов сразу вызови photo {names:["Copacabana Beach","Sugarloaf Mountain"]} с нужными публичными названиями. Каталог для names не нужен. На «Дай мне фотографии» возьми названия из последнего ответа в этой теме. Передай 1–10 разных названий в исходном порядке, лучше на языке источника, без личных данных, адресов, ссылок, описаний и других полей. По одному снимку на название. Не заменяй фото ссылками на карты или поиск. Если нужны только снимки, при ok или failed заверши NO_REPLY.
@@ -619,8 +620,8 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
       const keys=args.subjects??[args.subject];
       if(keys.length!==expected.length||expected.some((key,i)=>keys[i]!==key))return denied;
     }
-    if(op==='photo'&&!requests||(op==='search'||op==='reaction')&&run.photoOnly||!await bridge.current(turn,run.entry.research)||
-        find(ctx)!==run||run.lookup||run.basket||run.issueReply||run.evidence||run.failed||run.photos)return denied;
+    if(op==='photo'&&!requests||(op==='search'||op==='route'||op==='reaction')&&run.photoOnly||!await bridge.current(turn,run.entry.research)||
+        find(ctx)!==run||run.lookup||run.basket||run.issueReply||run.routeReply||run.evidence||run.failed||run.photos)return denied;
     if(!bridge.allowed(turn,op))return denied;
     if(run.films&&op!=='context'&&op!=='clock'&&!(op==='search'&&args.kind==='film'))return denied;
     if(op==='reaction'){
@@ -703,6 +704,20 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
         return {status:'ok',data:{attached:photos.length,...missing.length&&{missing}}};
       }finally{delete run.lookup}
     }
+    if(op==='route'){
+      if(bridge.flight(turn)||bridge.calendarReply(turn)!==undefined||msg.forward_origin||msg.forward_from||msg.forward_date)return denied;
+      const lookup=run.lookup=new AbortController();
+      const signal=AbortSignal.any([lookup.signal,lifetime.signal,AbortSignal.timeout(20000)]);
+      const current=async()=>!signal.aborted&&find(ctx)===run&&await bridge.current(turn,run.entry.research)&&find(ctx)===run;
+      try{
+        const result=await provider.directions(args,bridge.participantText(turn),current,signal);
+        if(find(ctx)!==run||!await bridge.current(turn,run.entry.research)||find(ctx)!==run)return denied;
+        if(result.status==='ok')run.routeReply=String(result.data.reply);
+        else if(result.status==='clarify')run.routeReply=String(result.data.question);
+        else if(result.status==='failed')run.routeReply='Не удалось построить маршрут по карте. Расстояние и время в пути не подтверждены.';
+        return result;
+      }finally{delete run.lookup}
+    }
     if(op==='search'){
       const lookup=run.lookup=new AbortController();
       const timer=setTimeout(()=>lookup.abort(),30000);
@@ -749,8 +764,10 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
     let outcome=aborted||event.pantheonInterrupted||run.timedOut?'cancelled':run.failed||!event.success?'failed':'done';
     try {
       if(!run.ready||run.lookup||!await bridge.current(turn,run.entry.research)||find(ctx)!==run)return;
-      if(run.issueReply){
-        const receipt=await deliver(turn.origin,[{kind:'text',text:run.issueReply}],runDelivery(ctx,run));
+      if(run.routeReply&&(aborted||event.pantheonInterrupted))return;
+      const fixedReply=run.routeReply??run.issueReply;
+      if(fixedReply){
+        const receipt=await deliver(turn.origin,[{kind:'text',text:fixedReply}],runDelivery(ctx,run));
         if(receipt.status==='failed')outcome='failed';
         return;
       }

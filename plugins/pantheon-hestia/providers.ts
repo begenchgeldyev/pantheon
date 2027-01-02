@@ -1,11 +1,12 @@
 import {albumLimit} from './photos.ts';
 import {participantLabels} from './availability.ts';
-import {openSync,closeSync,constants,fstatSync,readFileSync,realpathSync} from 'node:fs';
+import {existsSync,openSync,closeSync,constants,fstatSync,readFileSync,realpathSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {request as httpsRequest} from 'node:https';
 import type {Settings} from './bridge.ts';
 import type {DeliveryIO,OutgoingPart} from './outbound.ts';
+import {mapRequests,placePins,route} from './maps.ts';
 import type {PublicCriteria} from './research.ts';
 
 export type Rule={subject:string;unit:'flight'|'ticket'|'night'|'stay'|'episode';currency:'RUB'|null;
@@ -71,13 +72,22 @@ async function localService(name:string,body:object,ca:string,token:string){
   });
 }
 
-// Only the trusted service and Telegram origins are reachable. Search results,
+// Only the trusted service, map providers and Telegram are reachable. Search results,
 // page URLs, model arguments and upload names cannot change the destination.
 export class Providers {
   readonly settings:Settings;
   private secrets:Secrets;
   private request:(url:string,options:RequestInit)=>Promise<Response>;
   private serviceRequest:typeof localService;
+  private pins=placePins([]);
+  private mapRequest=mapRequests(async(url,signal)=>{
+    const response=await this.request(url,{method:'GET',redirect:'error',signal,credentials:'omit',
+      headers:{Accept:'application/json','User-Agent':'Pantheon-Hestia/1.0 (personal travel planner)'}});
+    return JSON.parse((await bytes(response,128*1024)).toString());
+  });
+  directions(args:Record<string,unknown>,original:string,current:()=>Promise<boolean>,signal:AbortSignal){
+    return route(args,original,[...this.settings.pair,...(this.settings.participantNames??[])],this.pins,this.mapRequest,{current,signal});
+  }
   constructor(settings:Settings,secrets:Secrets,request=fetch,serviceRequest=localService){
     if(secrets.service!==loopback||typeof secrets.ca!=='string'||!secrets.ca.startsWith('-----BEGIN CERTIFICATE-----')||
        typeof secrets.token!=='string'||!/^[a-f0-9]{64}$/.test(secrets.token)||!secrets.voice||
@@ -89,7 +99,10 @@ export class Providers {
     const dir=join(homedir(),'.config/pantheon');
     const secrets=JSON.parse(privateText(join(dir,'hestia.providers')));
     secrets.ca=privateText(join(dir,'hestia-service-ca.pem'));
-    return new Providers(JSON.parse(privateText(join(dir,'hestia.json'))),secrets);
+    const provider=new Providers(JSON.parse(privateText(join(dir,'hestia.json'))),secrets);
+    const pins=join(dir,'hestia-places.json');
+    if(existsSync(pins))provider.pins=placePins(JSON.parse(privateText(pins)));
+    return provider;
   }
   private async telegram(method:string,body:object,timeout=30000){
     const multipart=body instanceof FormData;

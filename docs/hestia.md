@@ -155,6 +155,7 @@ inputs, prompts, logs and recovery manifests. Under `$HOME/.config/pantheon`:
 | File | Required private inputs |
 | --- | --- |
 | `hestia.json` | `account`, `forum`, `pair` (owner first), `bot`, `topics` (General keyed `general`, numeric strings otherwise), `terms` (vetted public search key → phrase, no personal data), `watchRules` (below). |
+| `hestia-places.json` | Optional verified public landmarks with coordinates and aliases. Use mode 0600. See [walking and driving](#walking-and-driving). |
 | `hestia.providers` | `telegram` (same bot token), `service` (fixed HTTPS origin), `token` (service bearer), `voice` (verified distinct female voice ID). |
 | `hestia.key` | Independent, randomly generated 32-byte helper key encoded as 64 lowercase hex characters. |
 | `hermes-calendar.id`, `hermes-calendar.token` | Fixed explicit Google Calendar ID, not `primary`, and `google-mcp:normal` for [Hermes-only renewal](dialogue.md#shared-calendar-endpoint-passive) or an externally rotated bearer. Test rotation before activation. |
@@ -191,6 +192,27 @@ window, switch the server key and chain, verify a capabilities call, then
 remove the old root and reload. Never disable verification. The local adapter
 accepts WAV below the upstream upload limit (24 MiB); at 16 kHz mono PCM16
 this can be shorter than the decoder's 900-second maximum.
+
+### Walking and driving
+
+For a [one-time route](adr/0024-hestia-routes.md), use `route` with
+`{"from":"Example Villa, Galle","to":"Example Beach, Galle","mode":"walking"}`.
+Use `driving` for a car. Use public place names and comma-separated locations
+from this topic, or decimal latitude and longitude copied from the current
+participant message. Each unresolved name goes to [Photon](https://github.com/komoot/photon#demo-server).
+A unique matching name and location are required. The optional local file
+`hestia-places.json` is an array of public points, for example
+`[{"label":"Example entrance","lat":6.01,"lon":80.25,"aliases":["Example Beach, Galle"]}]`.
+Use verified approaches, review aliases for collisions and keep the file
+outside the plugin. These example coordinates are synthetic.
+
+The two points and mode go to [FOSSGIS OSRM](https://routing.openstreetmap.de/about.html).
+Requests are spaced by at least 1.1 seconds per gateway. Use these public
+services only for occasional personal questions. They can log requests and
+offer no uptime guarantee. No periodic queries or bulk geocoding. The reply
+includes attribution, a correction link and navigation links. Car estimates
+exclude live traffic. The distance follows the mapped network. Report gaps
+over 15 m to the nearest routable point separately and reject gaps over 100 m.
 
 ### One-time public questions
 

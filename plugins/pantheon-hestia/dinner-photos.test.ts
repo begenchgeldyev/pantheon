@@ -61,6 +61,12 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
   const sent:{method:string;body:any}[]=[];
   const provider=new Providers(settings,{telegram:'33:fixture',service:'https://127.0.0.1:8443',token:'a'.repeat(64),
     voice:'v',ca:'-----BEGIN CERTIFICATE-----'},async(url,init)=>{
+    if(url.startsWith('https://routing.openstreetmap.de/')){
+      expect(init.redirect).toBe('error');
+      expect(init.credentials).toBe('omit');
+      expect(JSON.stringify(init)).not.toContain('fixture');
+      return Response.json({code:'Ok',routes:[{distance:380,duration:296}],waypoints:[{distance:1},{distance:2}]});
+    }
     const method=url.split('/').at(-1)!;
     const body=init.body instanceof FormData?init.body:JSON.parse(String(init.body));
     sent.push({method,body});
@@ -217,6 +223,21 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
   }
   return {turn,suggest,photos,sent,queries,alternatives,research,expectChoices,askSix,history,get prompt(){return prompt}};
 }
+
+test('the route tool owns the answer and rejects a second search after calculating it',async()=>{
+  const f=await fixture([],'responses',true);
+  const args={from:'6.0101, 80.2401',to:'6.0102, 80.2421',mode:'walking'};
+  const result=await f.turn('Сколько идти от '+args.from+' до '+args.to+'?', 'Выдумка 50 км',[
+    {op:'route',args},{op:'search',args:{query:'another lookup'}},
+  ]);
+  expect(result.map((v:{status:string})=>v.status)).toEqual(['ok','denied']);
+  expect(f.research).toEqual([]);
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0].body.text).toContain('380 м');
+  expect(f.sent[0].body.text).toContain('5 мин');
+  expect(f.sent[0].body.text).not.toContain('Выдумка');
+  expect(JSON.stringify(f.sent[0].body.entities)).toContain('fossgis_osrm_foot');
+});
 
 test('a follow-up can research uncatalogued places from this topic without sending the conversation',async()=>{
   const f=await fixture([],'responses',true);

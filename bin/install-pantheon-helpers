@@ -26,7 +26,7 @@ case "$MODE" in
     ;;
   hestia-plugin)
     [ "$#" -eq 2 ] || usage
-    DATA=(plugins/pantheon-hestia/{index,bridge,availability,plans,providers,admission,agreements,context,contracts,media,photos,outbound,formatting,rates,research,flights,flight-drafts,films,shopping,offers,scheduler,limits}.ts
+    DATA=(plugins/pantheon-hestia/{index,bridge,availability,plans,providers,admission,agreements,context,contracts,media,photos,outbound,formatting,rates,research,maps,flights,flight-drafts,films,shopping,offers,scheduler,limits}.ts
           plugins/pantheon-hestia/{package,openclaw.plugin}.json plugins/pantheon-hestia/marked.{esm.js,LICENSE})
     ;;
   server)
