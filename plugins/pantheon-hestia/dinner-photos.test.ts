@@ -1,6 +1,6 @@
 import {afterEach,expect,spyOn,test} from 'bun:test';
 import * as Module from 'node:module';
-import {namedPhotos,previousPlaces} from './photos.ts';
+import {namedPhotos,previousPlaces,wantsPhotos} from './photos.ts';
 import * as images from '../../deploy/image-reply.mjs';
 import {Bridge,type Settings} from './bridge.ts';
 import {start} from './index.ts';
@@ -27,11 +27,21 @@ afterEach(()=>gateway?.stop());
 
 async function fixture(missing:number[]=[],format:'messages'|'responses'='messages',allowResearch=false,terms:Record<string,string>={}){
   const settings={...defaults,terms:{...defaults.terms,...terms}};
-  const queries:string[]=[],research:string[]=[],unexpected:string[]=[];
+  const alternatives:string[]=[],queries:string[]=[],research:string[]=[],unexpected:string[]=[];
   async function commons(url:string){
     if(url==='https://api.openai.com/v1/images/generations')return Response.json({data:[{b64_json:jpeg(99).toString('base64')}]});
     const u=new URL(url);
     if(u.hostname==='commons.wikimedia.org'){
+      const title=u.searchParams.get('titles')??u.searchParams.get('gcmtitle');
+      if(title){
+        alternatives.push(title);
+        const id=title.startsWith('File:Flickr')?51:title==='File:Stuffed potatoes.jpg'?52:
+          title.startsWith('File:Potato pancakes')?53:title==='Category:Falafel'?54:0;
+        const name='Example_'+id+'.jpg';
+        const pages=!id||missing.includes(id)?[]:[{title:'File:'+name,imageinfo:[{mime:'image/jpeg',
+          thumburl:'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/'+name+'/1280px-'+name}]}];
+        return Response.json({query:{pages}});
+      }
       const query=u.searchParams.get('gsrsearch')!;
       queries.push(query);
       const place=places.findIndex(name=>query===name+' filetype:bitmap');
@@ -81,7 +91,8 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
   const staged=Object.assign((name:string)=>{
     if(name.endsWith('/pantheon-telegram-boundary.mjs'))return {scheduledCurrent:()=>false,scheduledAuthority:()=>null};
     if(name==='./pantheon-telegram-reactions.mjs')return {processingReaction:()=>({setQueued:noop,setThinking:noop,setTool:noop,idle:noop,finish:noop})};
-    if(name==='./pantheon-image-reply.mjs')return {...images,illustrate:(input:unknown,current:unknown)=>images.illustrate(input,current,commons,'fixture')};
+    if(name==='./pantheon-image-reply.mjs')return {...images,illustrate:(input:unknown,current:unknown,alternate?:Function)=>
+      images.illustrate(input,current,alternate?(url:string,init:RequestInit)=>alternate(url,init,commons):commons,'fixture')};
     throw Error('Unexpected gateway import '+name);
   },Module.createRequire(import.meta.url));
   const spy=spyOn(Module,'createRequire').mockReturnValue(staged);
@@ -91,7 +102,7 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
 
   let id=100,prompt='';
   const history=new Map<string,{role:string;content:string;call?:object}[]>();
-  async function turn(text:string,reply?:string,call?:object,topic=34,runtime=false){
+  async function turn(text:string,reply?:string,call?:object,topic=34,runtime=false,preamble?:string){
     sent.length=0;
     claimed.clear();
     await hook('telegram.admission')('test',{update_id:++id,message:{message_id:id,message_thread_id:topic,is_topic_message:true,
@@ -143,7 +154,9 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
     }
     past.push({role:'assistant',content:reply});
     history.set(sessionKey,past);
-    await gateway.end({success:true,runId,messages:past},ctx);
+    const messages=preamble?[...past.slice(0,-2),{role:'assistant',stopReason:'toolUse',content:[
+      {type:'text',text:preamble},{type:'toolCall',name:'hestia',arguments:call}]},...past.slice(-2)]:past;
+    await gateway.end({success:true,runId,messages},ctx);
     for(const {method,body} of sent){
       const fields=body instanceof FormData?Object.fromEntries(body):body;
       expect(String(fields.chat_id)).toBe(settings.forum);
@@ -197,7 +210,7 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
       expect(sent[1].body.text).not.toMatch(/прикрепить не получилось|нажмите|паста с креветками/iu);
     }
   }
-  return {turn,suggest,photos,sent,queries,research,expectChoices,askSix,history,get prompt(){return prompt}};
+  return {turn,suggest,photos,sent,queries,alternatives,research,expectChoices,askSix,history,get prompt(){return prompt}};
 }
 
 test('a raw media directive without a photo call reports a miss without fetching or posting the URL',async()=>{
@@ -1007,4 +1020,66 @@ test('photo names exclude participant labels and map URLs, and bound a single al
   expect(namedPhotos({names:['Лена Beach']},['Лена'])).toBeUndefined();
   expect(previousPlaces('**Лена Beach** и [Galle Fort](https://maps.example.org/private)',['Лена'])).toEqual(['Galle Fort']);
   expect(previousPlaces('**Лена Beach** и уютный отель с видом на океан',['Лена'])).toBeUndefined();
+});
+
+const dinnerRequest='Что приготовить на ужин из картошки и курицы? Дай сразу варианты с фотографиями';
+const dinnerNames=['Картошка по-деревенски с кусочками курицы','Картофельные лодочки с курицей','Картофельные драники с курицей'];
+const recipes='🥔 **1. Картошка по-деревенски с курочкой** — нарежь дольками.\n🧀 **2. Картофельные лодочки с курицей**\nНаполни половинки.\n🥞 **3. Хрустящие драники с курицей**\nНатри картошку.';
+
+test('a single dinner request with photographs preserves recipes and attaches the three Commons examples',async()=>{
+  const f=await fixture();
+  const result=await f.turn(dinnerRequest,recipes+'\n📷 Фотографии, к сожалению, сейчас не получилось прикрепить.',{op:'photo',args:{names:dinnerNames}});
+  expect(result).toEqual({status:'ok',data:{attached:3}});
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
+  expect(f.sent[1].body.text).toBe(recipes.replaceAll('**',''));
+  const album=JSON.parse(f.sent[0].body.get('media'));
+  expect(album.map((item:any)=>item.caption.split(' · ')[0])).toEqual(['Курица с картофелем','Фаршированный картофель','Драники с мясной начинкой']);
+  expect(f.alternatives).toHaveLength(3);
+  expect(f.prompt).toContain('с фотографиями');
+});
+
+test('if the photo tool is skipped only the numbered dish headings become queries',async()=>{
+  const f=await fixture();
+  await f.turn(dinnerRequest,recipes);
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
+  expect(f.queries).toEqual(['Картошка по-деревенски с курочкой','Картофельные лодочки с курицей','Хрустящие драники с курицей'].map(s=>s+' filetype:bitmap'));
+  expect(f.sent[1].body.text).toContain('Натри картошку.');
+});
+
+for(const missing of [[52],[51,52,53]]){
+  test('combined advice survives '+missing.length+' missing photos without search links',async()=>{
+    const f=await fixture(missing);
+    await f.turn(dinnerRequest,recipes+'\nhttps://example.org/search',{op:'photo',args:{names:dinnerNames}});
+    const text=f.sent.at(-1)!.body.text;
+    expect(text).toContain('Натри картошку.');
+    expect(text).toContain('Не нашла');
+    expect(f.sent.map(x=>x.method)).toEqual(missing.length===1?['sendMediaGroup','sendMessage']:['sendMessage']);
+  });
+}
+
+test('a category lookup works for other public names when full text search misses',async()=>{
+  const f=await fixture();
+  await f.turn('Предложи ужин с фотографией','Попробуй фалафель.',{op:'photo',args:{names:['falafel']}});
+  expect(f.alternatives).toEqual(['Category:Falafel']);
+  expect(f.sent.map(x=>x.method)).toEqual(['sendPhoto','sendMessage']);
+});
+
+test('recognize Russian photo inflections while respecting refusals',()=>{
+  for(const word of ['фотографиями','фотографией','фотками','картинками','иллюстрациями','снимками','фоткой','фото'])
+    expect(wantsPhotos('Варианты с '+word)).toBeTrue();
+  for(const text of ['без фотографий','Не присылай мне фотографии','без картинок','фотографировать','Фотограф пришёл'])
+    expect(wantsPhotos(text)).toBeFalse();
+});
+
+test('keep the recipes before a tool call when the final answer is silent',async()=>{
+  const f=await fixture();
+  await f.turn(dinnerRequest,'NO_REPLY',{op:'photo',args:{names:dinnerNames}},34,false,recipes);
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
+  expect(f.sent[1].body.text).toBe(recipes.replaceAll('**',''));
+});
+
+test('meat-free options do not use a meat illustration',async()=>{
+  const f=await fixture();
+  await f.turn('Покажи фотографии блюд','NO_REPLY',{op:'photo',args:{names:['Драники без мяса','potato wedges']}});
+  expect(f.alternatives).toEqual(['File:Potato pancakes.jpg','File:Grilled potatoes.jpg']);
 });

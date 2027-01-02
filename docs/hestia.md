@@ -37,6 +37,14 @@ subjects. If the model skips the call on a short follow-up, the plugin
 can recover clearly marked place names from the previous answer in the
 same topic. See [ADR 0022](adr/0022-hestia-public-photos.md).
 
+For requests such as «Дай варианты с фотографиями», keep the recipes
+in the final answer, even if a photo lookup fails. Use short, recognizable
+dish names for the lookup. If the tool is skipped, only numbered bold
+headings from the current answer are considered and the same name checks
+apply. A named lookup that yields no JPEG can use a Commons category or a
+known example from Commons file metadata. The caption describes the
+example, which may have a different filling or garnish.
+
 For a catalogue entry or a built-in dish, `photo` also takes
 `{subject:"fried_rice"}` for a public example, or adds `count:2` or `count:3`
 for an album. The subject must name a reviewed `terms` key or a built-in
