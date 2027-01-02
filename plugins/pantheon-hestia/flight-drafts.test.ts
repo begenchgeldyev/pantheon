@@ -63,6 +63,16 @@ function approval(summary:string){
   return match[0];
 }
 
+test('free text cannot override a pending flight or replace its confirmed fields',async()=>{
+  const {bridge,open,research,queries,response}=await fixture();
+  const lookup=(turn:TrustedTurn)=>bridge.search(turn,{query:'unrelated search'},research,new AbortController().signal);
+  expect((await lookup(await open(start))).status).toBe('clarify');
+  expect(queries).toEqual([]);
+  const summary=response(await open('В Сочи'));
+  expect((await lookup(await open(approval(summary)))).status).toBe('ok');
+  expect(queries).toEqual([expected.replace('05-19','05-18')]);
+});
+
 test('collection only asks for the missing field and submits the corrected public flight once',async()=>{
   const {bridge,open,blocked,response,search,queries,calls}=await fixture();
   const first=await open(start+'. Встреча в Москве, private-canary');

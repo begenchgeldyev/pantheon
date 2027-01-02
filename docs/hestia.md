@@ -194,10 +194,18 @@ this can be shorter than the decoder's 900-second maximum.
 
 ### One-time public questions
 
-Ordinary `search` accepts only catalogue phrases and bounded public criteria. Review `terms` including combinations
-for names of participants, private locations, booking references, URLs and personal
-schedules. Criteria are `kind`, one to six
-ordered `subjects` keys and optional `month` (`YYYY-MM`). The one-shot gateway
+For [one-time public research](adr/0023-one-time-search-text.md), use
+`search` with `{"query":"Winsi Villa to Unawatuna Beach Sri Lanka walking distance"}`.
+Hestia can use public names from earlier messages in the current topic without
+catalogue keys or a confirmation step. A query is one line of at most 512
+characters. Keep conversation text, participant details, addresses, schedules,
+credentials and booking references out of it. Local checks catch common leaks
+but cannot guarantee that all text is public. A map link alone does not verify
+walking distance.
+
+The structured form accepts `kind`, one to six ordered `subjects` keys and
+optional `month` (`YYYY-MM`). Keep these fields separate from free text.
+Review `terms` and their combinations for personal data. The one-shot gateway
 uses the verified Zeus profile and a fixed, tool-free context. It has no personal
 session, history, file access or direct delivery. Only Hestia cites the resulting
 HTTPS links in the originating topic. The default reply when verification fails
@@ -272,7 +280,8 @@ file blocks initialization. No live download or per-user dictionary lookup.
 Only whole names matched in the current text or bound original voice transcript
 add keys for this question. The catalogue shown to the model is restricted to
 `terms` and up to 16 local matches. The bridge independently resolves keys from
-the admitted turn. Unrecognized keys require clarification. Scheduled checks
+the admitted turn. For ordinary questions with missing keys, use `query`
+instead. Clarify ambiguous places when needed. Scheduled checks
 and watch creation still use `terms` alone. Public pages cannot establish an
 account-specific price or book a flight.
 

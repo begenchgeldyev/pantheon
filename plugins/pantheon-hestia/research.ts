@@ -4,6 +4,7 @@ import {lstatSync,readFileSync} from 'node:fs';
 const kinds={flights:'авиабилеты',concert:'билеты на концерт',hotel:'отели',series:'выход серий',
   film:'кино',food:'рестораны',travel:'путешествия',general:'информация'};
 export type PublicCriteria={kind:keyof typeof kinds;subjects:string[];month?:string};
+export type SearchCriteria=PublicCriteria|{query:string;kind?:Exclude<keyof typeof kinds,'film'>};
 export type Source={title:string;url:string;snippet:string;untrusted:true};
 export type Evidence={answer:string;sources:Source[];untrusted:true};
 export type Guard={shopping?:boolean;current:()=>Promise<boolean>;signal:AbortSignal;
@@ -78,8 +79,23 @@ export function questionTerms(base:Record<string,string>,names:PublicNames,text:
   return terms;
 }
 
-// Only the vetted public catalog supplies text. Neither model input nor a
-// search result can add a term, a booking reference or a URL to this catalog.
+// Free text is for one lookup only. Never convert it to a catalogue entry or
+// a watch. These checks catch common leaks, not every possible private fact.
+export function freeQuery(input:unknown,privateLabels:readonly string[]):string|null {
+  if(!input||typeof input!=='object'||Object.getPrototypeOf(input)!==Object.prototype||
+     Object.keys(input).some(k=>k!=='query'&&k!=='kind'))return null;
+  const {kind,query}=input as Record<string,unknown>;
+  if('kind' in input&&(typeof kind!=='string'||!Object.hasOwn(kinds,kind)||kind==='film'))return null;
+  if(typeof query!=='string'||query.length>512||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(query))return null;
+  const text=query.normalize('NFKC').trim().replace(/ +/g,' ');
+  if(text.length>512||!/\p{L}/u.test(text)||containsLink(text)||/(?:\d[ ().+-]*){10}/u.test(text)||
+     /(?:код|номер) брони(?:рования)?(?!\p{L})|booking (?:reference|id)\b|(?:пароль|password|token)(?: *[:=]| +[\w-]{4,})/iu.test(text))return null;
+  const words=(s:string)=>' '+s.toLowerCase().replaceAll('ё','е').replace(/[^\p{L}\p{N}]+/gu,' ')+' ';
+  const tokens=words(text);
+  return privateLabels.some(label=>tokens.includes(words(label)))?null:text;
+}
+
+// Structured criteria are also used by scheduled checks. Keep them catalogue-only.
 export function publicQuery(criteria:PublicCriteria,publicTerms:ReadonlyMap<string,string>):string|null {
   if (!criteria || Object.getPrototypeOf(criteria)!==Object.prototype ||
       Object.keys(criteria).some(k=>!['kind','subjects','month'].includes(k)) ||

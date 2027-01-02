@@ -10,7 +10,7 @@ import {calendarIntent,Plans,type Message} from './plans.ts';
 import type {MediaContext} from './media.ts';
 import {deliver,type DeliveryIO} from './outbound.ts';
 import {historicalRate} from './rates.ts';
-import {publicQuery,citedAnswer,sourcesFor,loadPublicNames,matchedNames,questionTerms,type Guard,type PublicCriteria,type Research,type Source as ResearchSource} from './research.ts';
+import {publicQuery,freeQuery,citedAnswer,sourcesFor,loadPublicNames,matchedNames,questionTerms,type Guard,type PublicCriteria,type SearchCriteria,type Research,type Source as ResearchSource} from './research.ts';
 import {filmEvidence} from './films.ts';
 import {priceOffer,type WatchRow,type PriceResearch} from './offers.ts';
 import {FlightDrafts} from './flight-drafts.ts';
@@ -375,14 +375,22 @@ export class Bridge {
       if(/^city_[a-z]{3}$/.test(city.key)&&city.term===term&&['в','во'].includes(city.previous))return true;
     return false;
   }
-  async search(turn:TrustedTurn,criteria:PublicCriteria,research:Research|undefined,signal:AbortSignal):Promise<Result>{
+  private searchQuery(turn:TrustedTurn,criteria:SearchCriteria){
+    if(!criteria||typeof criteria!=='object')return null;
+    if('query' in criteria)
+      return freeQuery(criteria,[...this.settings.pair,...(this.settings.participantNames??[])]);
+    const terms=new Map(Object.entries(this.searchTerms(turn)));
+    const query=publicQuery(criteria,terms);
+    if(query&&criteria.kind==='film'&&(criteria.subjects.length!==1||criteria.month!==undefined||
+      !this.filmCity(turn,terms.get(criteria.subjects[0])!)))return null;
+    return query;
+  }
+  async search(turn:TrustedTurn,criteria:SearchCriteria,research:Research|undefined,signal:AbortSignal):Promise<Result>{
     if(!await this.current(turn,research))return denied;
     const flight=this.flights.flight(turn,!signal.aborted);
-    const terms=new Map(Object.entries(this.searchTerms(turn)));
-    const query=flight?flight.query:publicQuery(criteria,terms);
+    // A pending flight owns the turn even when its query is still incomplete.
+    const query=flight?flight.query:this.searchQuery(turn,criteria);
     if(!query)return {status:'clarify',data:{}};
-    if(!flight&&criteria.kind==='film'&&(criteria.subjects.length!==1||criteria.month!==undefined||
-      !this.filmCity(turn,terms.get(criteria.subjects[0])!)))return {status:'clarify',data:{}};
     if(signal.aborted)return {status:'failed',data:{}};
     const current=async()=>!signal.aborted&&await this.current(turn,research)&&!signal.aborted&&this.flights.current(turn);
     let evidence=null;

@@ -218,6 +218,22 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
   return {turn,suggest,photos,sent,queries,alternatives,research,expectChoices,askSix,history,get prompt(){return prompt}};
 }
 
+test('a follow-up can research uncatalogued places from this topic without sending the conversation',async()=>{
+  const f=await fixture([],'responses',true);
+  await f.turn('Живём в Winsi Villa, код брони ABC123. Какой пляж посетить?','Unawatuna Beach.');
+  const query='Winsi Villa to Unawatuna Beach Sri Lanka walking distance';
+  const results=await f.turn('А сколько идти пешком?','Проверила источники.',[
+    {op:'search',args:{query:query+' код брони ABC123'}},
+    {op:'search',args:{query:query+' participant 22'}},
+    {op:'search',args:{query}},
+    {op:'search',args:{query:'another lookup'}},
+  ]);
+  expect(results.map((r:{status:string})=>r.status)).toEqual(['clarify','clarify','ok','denied']);
+  expect(f.research).toEqual([query]);
+  expect(f.prompt).toContain('search {query:');
+  expect(f.sent.map(x=>x.body.text)).toEqual(['Проверила источники.\nhttps://example.org/research']);
+});
+
 test('a raw media directive without a photo call reports a miss without fetching or posting the URL',async()=>{
   const f=await fixture();
   await f.turn('Покажи фото шаурмы',mediaLine);

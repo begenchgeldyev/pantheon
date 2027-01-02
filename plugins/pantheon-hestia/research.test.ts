@@ -61,7 +61,26 @@ test('a trailing colon separates a destination from a question; URLs and handles
     expect(research.questionTerms({},names,text)).toEqual({});
 });
 
-test('only catalogue phrases cross',()=>{
+test('one-time queries can use public names and phrases in any language without catalogue keys',()=>{
+  const query='Winsi Villa → пляж Унаватуна пешком';
+  expect(research.freeQuery({query:'  '+query+'  '},[])).toBe(query);
+  expect(research.freeQuery({kind:'travel',query:'ගාල්ල  バス 時刻表'},[])).toBe('ගාල්ල バス 時刻表');
+  expect(research.freeQuery({query:'Иваново, лучшие кафе'},['Иван'])).toBe('Иваново, лучшие кафе');
+  const mixed={kind:'travel' as const,subjects:['tea'],query};
+  expect(research.publicQuery(mixed,new Map([['tea','чай']]))).toBeNull();
+});
+
+test('a free query cannot mix modes or include common private identifiers',()=>{
+  const query='Winsi Villa';
+  for(const input of [null,{},[],{query:42},{query,actor:11},{query,subjects:[]},{query,month:'2027-01'},
+    {query,kind:'film'},{query,kind:'constructor'},Object.create({query}),
+    ...['', '  ', 'a'.repeat(513),'пляж\nпароль','a\u202eb','@contact','a@example.org','https://hotel.example/booking',
+      'код брони ABC123','номер бронирования №ABC123','booking reference: ABC123','телефон +7 (999) 123-45-67','планы ИВАН Петров',
+      'профиль 12345678'].map(query=>({query}))])
+    expect(research.freeQuery(input,['Иван Петров','12345678'])).toBeNull();
+});
+
+test('structured criteria accept only catalogue phrases',()=>{
   const c:PublicCriteria={kind:'flights',subjects:['tomsk','colombo'],month:'2027-01'};
   const terms=new Map([['tomsk','Томск'],['colombo','Коломбо'],['alias','томск'],['bad','https://private.local']]);
   expect(typeof research.publicQuery).toBe('function');
