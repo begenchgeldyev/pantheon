@@ -25,8 +25,9 @@ const hook=(key:string)=>Reflect.get(globalThis,Symbol.for('pantheon.'+key));
 let gateway:Awaited<ReturnType<typeof start>>;
 afterEach(()=>gateway?.stop());
 
-async function fixture(missing:number[]=[],format:'messages'|'responses'='messages',allowResearch=false,terms:Record<string,string>={}){
-  const settings={...defaults,terms:{...defaults.terms,...terms}};
+async function fixture(missing:number[]=[],format:'messages'|'responses'='messages',allowResearch=false,terms:Record<string,string>={},
+    upload:'ok'|'reject'|'lost'='ok'){
+  const settings={...defaults,participantNames:['Лена','Денис'] as [string,string],terms:{...defaults.terms,...terms}};
   const alternatives:string[]=[],queries:string[]=[],research:string[]=[],unexpected:string[]=[];
   async function commons(url:string){
     if(url==='https://api.openai.com/v1/images/generations')return Response.json({data:[{b64_json:jpeg(99).toString('base64')}]});
@@ -63,6 +64,10 @@ async function fixture(missing:number[]=[],format:'messages'|'responses'='messag
     const method=url.split('/').at(-1)!;
     const body=init.body instanceof FormData?init.body:JSON.parse(String(init.body));
     sent.push({method,body});
+    if(method==='sendPhoto'||method==='sendMediaGroup'){
+      if(upload==='reject')return Response.json({ok:false,error_code:400,description:'Bad Request: invalid media'},{status:400});
+      if(upload==='lost')throw Error('response lost');
+    }
     if(method==='setMessageReaction')return Response.json({ok:true,result:true});
     const row={chat:{id:-100111},message_thread_id:Number(body instanceof FormData?body.get('message_thread_id'):body.message_thread_id),
       message_id:101,photo:[{}]};
@@ -227,8 +232,8 @@ test('media directives leave recipe text and an actual photo intact',async()=>{
   await f.turn('Как приготовить шаурму?',reply);
   expect(f.sent.map(x=>x.body.text)).toEqual([advice]);
   await f.turn('Дай рецепт шаурмы с фото',reply,{op:'photo',args:{subject:'shawarma'}});
-  expect(f.sent.map(x=>x.method)).toEqual(['sendPhoto','sendMessage']);
-  expect(f.sent[1].body.text).toBe(advice);
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendPhoto']);
+  expect(f.sent[0].body.text).toBe(advice);
   await f.turn('Покажи фото шаурмы',mediaLine,{op:'photo',args:{subject:'shawarma'}});
   await f.photos([2]);
 });
@@ -510,9 +515,9 @@ for(const format of ['messages','responses'] as const){
       const args=count===1?{subject:'shawarma'}:{subject:'shawarma',count};
       await f.turn(request,reply,{op:'photo',args});
       const media=count===1?'sendPhoto':'sendMediaGroup';
-      expect(f.sent.map(x=>x.method)).toEqual(reply==='NO_REPLY'?[media]:[media,'sendMessage']);
-      if(count===3)expect(JSON.parse(f.sent[0].body.get('media'))).toHaveLength(3);
-      if(reply!=='NO_REPLY')expect(f.sent[1].body.text).toBe(reply);
+      expect(f.sent.map(x=>x.method)).toEqual(reply==='NO_REPLY'?[media]:['sendMessage',media]);
+      if(count===3)expect(JSON.parse(f.sent.at(-1)!.body.get('media'))).toHaveLength(3);
+      if(reply!=='NO_REPLY')expect(f.sent[0].body.text).toBe(reply);
       await f.turn(bare,links);
       expect(f.sent[0].body.text).toContain('?');
       expect(f.queries).toHaveLength(1);
@@ -529,10 +534,10 @@ for(const format of ['messages','responses'] as const){
       '1.Чуть‑чуть посоли. 2.Помешай — и готово.'].join('\n');
     const reply=[advice,'https://yandex.ru/images/search?text=shawarma','1.Яндекс.рф/images/search',
       '1.yandex.ru/images/search','1.рф/фото','ст.ложки.рф','ст.ложкой.рф','1.Суп-пюре.ru/images',
-      '2ст.ложки.рф','1.Нарежь овощи. https://yandex.ru/images/search'].join('\n');
+      '2ст.ложки.рф','Подавай горячим. https://yandex.ru/images/search'].join('\n');
     await f.turn('Дай рецепт шаурмы с фото',reply,{op:'photo',args:{subject:'shawarma'}});
-    expect(f.sent.map(x=>x.method)).toEqual(['sendPhoto','sendMessage']);
-    expect(f.sent[1].body.text).toBe(advice);
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendPhoto']);
+    expect(f.sent[0].body.text).toBe(advice+'\nПодавай горячим.');
   });
 
   test(`${format} keeps compact Russian options in a photo clarification only when the whole reply is link-free`,async()=>{
@@ -563,8 +568,8 @@ for(const format of ['messages','responses'] as const){
     const advice='Добавьте соус перед подачей.';
     await f.askSix();
     await f.turn('Нарисуй шаурму и дай совет',advice,{op:'photo',args:{subject:'shawarma',generate:true}});
-    expect(f.sent[0].body.get('caption')).toBe('Создано ИИ');
-    expect(f.sent[1].body.text).toBe(advice);
+    expect(f.sent.at(-1)!.body.get('caption')).toBe('Создано ИИ');
+    expect(f.sent[0].body.text).toBe(advice);
     await f.turn(bare,links);
     expect(f.sent[0].body.text).toContain('?');
 
@@ -572,9 +577,9 @@ for(const format of ['messages','responses'] as const){
     await f.turn(bare);
     f.expectChoices([0,1,3,4]);
     await f.turn('Покажи три фото шаурмы и дай совет',advice,{op:'photo',args:{subject:'shawarma',count:3}});
-    expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
-    expect(JSON.parse(f.sent[0].body.get('media'))).toHaveLength(3);
-    expect(f.sent[1].body.text).toBe(advice);
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendMediaGroup']);
+    expect(JSON.parse(f.sent.at(-1)!.body.get('media'))).toHaveLength(3);
+    expect(f.sent[0].body.text).toBe(advice);
     await f.turn(bare,links);
     expect(f.sent[0].body.text).toContain('?');
     expect(f.queries).toHaveLength(1);
@@ -1030,9 +1035,9 @@ test('a single dinner request with photographs preserves recipes and attaches th
   const f=await fixture();
   const result=await f.turn(dinnerRequest,recipes+'\n📷 Фотографии, к сожалению, сейчас не получилось прикрепить.',{op:'photo',args:{names:dinnerNames}});
   expect(result).toEqual({status:'ok',data:{attached:3}});
-  expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
-  expect(f.sent[1].body.text).toBe(recipes.replaceAll('**',''));
-  const album=JSON.parse(f.sent[0].body.get('media'));
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendMediaGroup']);
+  expect(f.sent[0].body.text).toBe(recipes.replaceAll('**',''));
+  const album=JSON.parse(f.sent.at(-1)!.body.get('media'));
   expect(album.map((item:any)=>item.caption.split(' · ')[0])).toEqual(['Курица с картофелем','Фаршированный картофель','Драники с мясной начинкой']);
   expect(f.alternatives).toHaveLength(3);
   expect(f.prompt).toContain('с фотографиями');
@@ -1041,19 +1046,19 @@ test('a single dinner request with photographs preserves recipes and attaches th
 test('if the photo tool is skipped only the numbered dish headings become queries',async()=>{
   const f=await fixture();
   await f.turn(dinnerRequest,recipes);
-  expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendMediaGroup']);
   expect(f.queries).toEqual(['Картошка по-деревенски с курочкой','Картофельные лодочки с курицей','Хрустящие драники с курицей'].map(s=>s+' filetype:bitmap'));
-  expect(f.sent[1].body.text).toContain('Натри картошку.');
+  expect(f.sent[0].body.text).toContain('Натри картошку.');
 });
 
 for(const missing of [[52],[51,52,53]]){
   test('combined advice survives '+missing.length+' missing photos without search links',async()=>{
     const f=await fixture(missing);
     await f.turn(dinnerRequest,recipes+'\nhttps://example.org/search',{op:'photo',args:{names:dinnerNames}});
-    const text=f.sent.at(-1)!.body.text;
+    const text=f.sent[0].body.text;
     expect(text).toContain('Натри картошку.');
     expect(text).toContain('Не нашла');
-    expect(f.sent.map(x=>x.method)).toEqual(missing.length===1?['sendMediaGroup','sendMessage']:['sendMessage']);
+    expect(f.sent.map(x=>x.method)).toEqual(missing.length===1?['sendMessage','sendMediaGroup']:['sendMessage']);
   });
 }
 
@@ -1061,7 +1066,7 @@ test('a category lookup works for other public names when full text search misse
   const f=await fixture();
   await f.turn('Предложи ужин с фотографией','Попробуй фалафель.',{op:'photo',args:{names:['falafel']}});
   expect(f.alternatives).toEqual(['Category:Falafel']);
-  expect(f.sent.map(x=>x.method)).toEqual(['sendPhoto','sendMessage']);
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendPhoto']);
 });
 
 test('recognize Russian photo inflections while respecting refusals',()=>{
@@ -1074,12 +1079,111 @@ test('recognize Russian photo inflections while respecting refusals',()=>{
 test('keep the recipes before a tool call when the final answer is silent',async()=>{
   const f=await fixture();
   await f.turn(dinnerRequest,'NO_REPLY',{op:'photo',args:{names:dinnerNames}},34,false,recipes);
-  expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup','sendMessage']);
-  expect(f.sent[1].body.text).toBe(recipes.replaceAll('**',''));
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendMediaGroup']);
+  expect(f.sent[0].body.text).toBe(recipes.replaceAll('**',''));
 });
 
 test('meat-free options do not use a meat illustration',async()=>{
   const f=await fixture();
   await f.turn('Покажи фотографии блюд','NO_REPLY',{op:'photo',args:{names:['Драники без мяса','potato wedges']}});
   expect(f.alternatives).toEqual(['File:Potato pancakes.jpg','File:Grilled potatoes.jpg']);
+});
+
+const mealCall={op:'photo',args:{names:['pilaf','pizza']}};
+const twoMeals='**1. Плов**\nПромой рис.\n**2. Пицца**\nРаскатай тесто.';
+
+test('photo privacy: decline and storage questions block automatic and explicit photo paths',async()=>{
+  const f=await fixture();
+  for(const text of ['Дай варианты ужина. Фото не нужны.','Дай варианты. Не добавляй фотографии.',
+    'Предложи ужин без фото','Только текст, пожалуйста.','Фотографий не надо','Дай варианты ужина, только не с фотографиями.',
+    'Предложи варианты хранения семейных фотографий.','Как лучше хранить фотографии? Дай варианты.',
+    'Как работать с фотографиями?','Мне нужна помощь с фото на телефоне.',
+    'Фотографии занимают много места. Предложи варианты.','Какие есть варианты для хранения фото?','Что делать с фотографиями на телефоне?']){
+    const reply=text.includes('хран')?'**1. Семейный архив**\n**2. Личная папка для Лены**':recipes;
+    for(const args of [undefined,mealCall.args,{subject:'pizza'},{subjects:['pizza','pilaf']}]){
+      const response=await f.turn(text,reply,args&&{op:'photo',args});
+      if(args)expect(response.status).toBe('denied');
+      expect(f.sent.map(x=>x.method)).toEqual(['sendMessage']);
+      expect(f.sent[0].body.text).toBe(reply.replaceAll('**',''));
+      expect(f.queries).toEqual([]);
+      expect(f.alternatives).toEqual([]);
+    }
+  }
+});
+
+test('an explicit drawing request remains separate from a search for existing photos',async()=>{
+  const f=await fixture();
+  const rejected=await f.turn('Нарисуй плов без фото','Хорошо.',{op:'photo',args:{subject:'pilaf',generate:true}});
+  expect(rejected.status).toBe('denied');
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMessage']);
+  await f.turn('Нарисуй картинку с пловом','NO_REPLY',{op:'photo',args:{subject:'pilaf',generate:true}});
+  expect(f.sent.map(x=>x.method)).toEqual(['sendPhoto']);
+  expect(f.sent[0].body.get('caption')).toBe('Создано ИИ');
+  expect(f.queries).toEqual([]);
+});
+
+test('photo privacy: participant inflections, rejected calls and nonpublic headings never leave the topic',async()=>{
+  const f=await fixture();
+  for(const name of ['Лена','Лены','Лене','Леной','Дениса','Денису','Денисом','Папка Лены','Архив семьи Петровых']){
+    const r=await f.turn('Покажи варианты с фото',recipes,{op:'photo',args:{names:['pizza',name]}});
+    expect(r.status).toBe('denied');
+    expect(f.queries).toEqual([]);
+  }
+  await f.turn('Дай варианты с фотографиями','**1. Папка для Лены**\n**2. Семейный архив**');
+  expect(f.queries).toEqual([]);
+});
+
+for(const q of ['Что на ужин? Покажи два блюда и приложи фотографии','Хочу меню на вечер и фото блюд',
+  'Где погулять в Унаватуне? Приложи фотографии пляжей.','Не нужно долго объяснять, дай варианты с фотографиями',
+  'Не надо описывать подробно. Пришли два варианта с фото','Дай два блюда с фото, но не нужно писать долго']){
+  test('mixed photo request preserves both parts: '+q,async()=>{
+    const f=await fixture();
+    const travel=q.startsWith('Где');
+    const text=travel?'Утром лучше ехать на Jungle Beach.':twoMeals;
+    const r=await f.turn(q,text,travel?{op:'photo',args:{names:['Jungle Beach']}}:mealCall);
+    expect(r.status).toBe('ok');
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMessage',travel?'sendPhoto':'sendMediaGroup']);
+    expect(f.sent[0].body.text).toBe(text.replaceAll('**',''));
+  });
+}
+
+for(const upload of ['reject','lost'] as const){
+  test('mixed text survives a single photo or album upload '+upload,async()=>{
+    const f=await fixture([],'responses',false,{},upload);
+    for(const call of [mealCall,{op:'photo',args:{subject:'pilaf'}}]){
+      await f.turn(dinnerRequest,twoMeals,call);
+      expect(f.sent.map(x=>x.method)).toEqual(['sendMessage',call===mealCall?'sendMediaGroup':'sendPhoto']);
+      expect(f.sent[0].body.text).toContain('Промой рис.');
+    }
+    await f.turn('Спасибо','Пожалуйста.');
+    expect(f.sent.map(x=>x.body.text)).toEqual(['Пожалуйста.']);
+  });
+}
+
+test('multipart recipe: boundaries, an emoji across a break, partial misses and an unbroken line',async()=>{
+  const f=await fixture();
+  for(const length of [4079,4096,4097,8200]){
+    const text='Нарежь лук и картофель. '.repeat(400).slice(0,length-1)+'!';
+    for(const missing of [false,true]){
+      await f.turn(dinnerRequest,text,missing?{op:'photo',args:{names:['pilaf','unknown dish']}}:mealCall);
+      expect(f.sent.at(-1)?.method).toBe(missing?'sendPhoto':'sendMediaGroup');
+      const chunks=f.sent.slice(0,-1).map(s=>s.body.text);
+      expect(chunks.every(s=>s.length>0&&s.length<=4096)).toBeTrue();
+      expect(chunks.join('').replace(/\s/g,'')).toBe((text+(missing?'Не нашла фото для «unknown dish».':'')).replace(/\s/g,''));
+    }
+  }
+  const text='я'.repeat(4095)+'🥔Текст';
+  await f.turn(dinnerRequest,text,mealCall);
+  const chunks=f.sent.slice(0,-1).map(s=>s.body.text);
+  expect(chunks.join('')).toBe(text);
+  expect(chunks.every(s=>s.isWellFormed())).toBeTrue();
+});
+
+test('inline photo links leave instructions and readable labels intact',async()=>{
+  const f=await fixture();
+  await f.turn('Дай рецепт плова с фотографией',
+    'Промой рис, рецепт https://example.org/recipe\nДобавь [специи](https://example.org/spices) по вкусу.\nЗапекай www.example.org 20 минут.\nНарежь овощи.\nhttps://example.org',
+    {op:'photo',args:{names:['pilaf']}});
+  expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendPhoto']);
+  expect(f.sent[0].body.text).toBe('Промой рис, рецепт\nДобавь специи по вкусу.\nЗапекай 20 минут.\nНарежь овощи.');
 });

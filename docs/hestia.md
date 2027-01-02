@@ -37,11 +37,20 @@ subjects. If the model skips the call on a short follow-up, the plugin
 can recover clearly marked place names from the previous answer in the
 same topic. See [ADR 0022](adr/0022-hestia-public-photos.md).
 
+A refusal such as «Фото не нужны» stops both catalogue and free-name
+lookups. Discussing storage or editing of existing photos does not request
+a lookup. Never search for participant names, including inflected forms.
+
 For requests such as «Дай варианты с фотографиями», keep the recipes
 in the final answer, even if a photo lookup fails. Use short, recognizable
 dish names for the lookup. If the tool is skipped, only numbered bold
 headings from the current answer are considered and the same name checks
-apply. A named lookup that yields no JPEG can use a Commons category or a
+apply. A rejected call does not trigger a new lookup from headings.
+The gateway removes links while preserving instructions, splits long
+answers into Telegram messages and submits the text before the album.
+If an upload goes unconfirmed, it does not retry the album.
+
+A named lookup that yields no JPEG can use a Commons category or a
 known example from Commons file metadata. The caption describes the
 example, which may have a different filling or garnish.
 
