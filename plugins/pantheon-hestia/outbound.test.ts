@@ -64,7 +64,7 @@ test('Telegram gets bold spans in the final trip summary, including emoji and ta
   ].join('\n');
   const text = [
     '😊 Курс 85 ₽.', '', '🇱🇰 Шри-Ланка — апрель', '',
-    'Расход — Стоимость','Итого — 97 608,55 ₽', '', 'Вклад каждого:', '- Анна < 5 & Иван > 3',
+    'Расход — Стоимость','Итого — 97 608,55 ₽', '', 'Вклад каждого:', '• Анна < 5 & Иван > 3',
   ].join('\n');
   const entities=['85 ₽','Шри-Ланка — апрель','Итого','97 608,55 ₽','Вклад каждого:'].map(label=>({
     type:'bold',offset:text.indexOf(label),length:label.length,
@@ -76,16 +76,78 @@ test('Telegram gets bold spans in the final trip summary, including emoji and ta
   ]);
 });
 
-test('literal asterisks, URLs, code and unfinished emphasis stay intact',async()=>{
-  const literal=['2 ** 3 = 8, 3 ** 2 = 9','\\**пример**','**не закрыто','***','****','`**пример**`',
-    'https://example.org/a**b**','```md\n**пример**\n```','~~~\n**пример**\n~~~'];
-  expect(await telegramReplies(...literal)).toEqual(literal);
+test('trip headings and the budget note become Telegram styles, with or without other bold text',async()=>{
+  const heading='🏨 Проживание';
+  const note='Бюджет предварительный: оплата отелей и начисление кэшбэка пока не подтверждены.';
+  const [title,footer,summary]=await telegramRequests('### '+heading,'*'+note+'*',
+    '### **'+heading+'**\n\n**Итого**\n\n*'+note+'*');
+  expect(title.body).toMatchObject({text:heading,entities:[{type:'bold',offset:0,length:heading.length}]});
+  expect(footer.body).toMatchObject({text:note,entities:[{type:'italic',offset:0,length:note.length}]});
+  const text=heading+'\n\nИтого\n\n'+note;
+  expect(summary.body).toMatchObject({text,entities:[
+    {type:'bold',offset:0,length:heading.length},
+    {type:'bold',offset:text.indexOf('Итого'),length:5},
+    {type:'italic',offset:text.indexOf(note),length:note.length},
+  ]});
 });
 
-test('code stays literal alongside emphasis and after a closing fence',async()=>{
-  const prefix='```md\n**код**\n```\n`**пример**` → ';
-  const [request]=await telegramRequests(prefix+'**ответ**');
-  expect(request.body).toMatchObject({text:prefix+'ответ',entities:[{type:'bold',offset:prefix.length,length:5}]});
+test('headings, nested styles, lists, checks, rules and quotes use final UTF-16 offsets',async()=>{
+  const [request]=await telegramRequests([
+    'План','====','','* __Цена _отеля___','* ~~раньше~~','* [x] оплачено','* [ ] проверить','',
+    '---','','> 😊 **Важно**','> ||секрет||','','3. один','   + два','4. три',
+  ].join('\n'));
+  const text='План\n\n• Цена отеля\n• раньше\n☑ оплачено\n☐ проверить\n\n───\n\n😊 Важно\nсекрет\n\n3. один\n  • два\n4. три';
+  const entities=[['bold','План'],['bold','Цена отеля'],['italic','отеля'],['strikethrough','раньше'],
+    ['blockquote','😊 Важно\nсекрет'],['bold','Важно'],['spoiler','секрет']].map(([type,label])=>
+    ({type,offset:text.indexOf(label),length:label.length}));
+  expect(request.body).toMatchObject({text,entities});
+});
+
+test('links and image labels use safe web targets without sending media or trusting raw HTML',async()=>{
+  const [request]=await telegramRequests('📍 [**карта**](https://example.org/a_(b)) и ![фото][1]\n\n[1]: https://example.org/p');
+  expect(request.body).toMatchObject({text:'📍 карта и фото',entities:[
+    {type:'text_link',url:'https://example.org/a_(b)',offset:3,length:5},
+    {type:'bold',offset:3,length:5},
+    {type:'text_link',url:'https://example.org/p',offset:11,length:4},
+  ]});
+  expect(await telegramReplies('[файл](file:///etc/hosts) [нет](javascript:alert(1)) [ещё](tg://user?id=1)',
+    '<b>текст</b> & 2 < 3', '<https://example.org>')).toEqual(['файл нет ещё','<b>текст</b> & 2 < 3','https://example.org']);
+});
+
+test('escapes, literal asterisks, URLs, ordinary underscores and unfinished emphasis',async()=>{
+  const literal=['2 ** 3 = 8, 3 ** 2 = 9','**не закрыто','https://example.org/a**b**','room_id_1','C# и #тег'];
+  expect(await telegramReplies(...literal,'\\*пример\\*')).toEqual([...literal,'*пример*']);
+});
+
+test('code protects literal Markdown, including tables, and splits enclosing style ranges',async()=>{
+  const [request]=await telegramRequests('**до `*код*` после**\n\n```ts\n### x\n```\n*конец*');
+  const text='до *код* после\n\n### x\nконец';
+  expect(request.body).toMatchObject({text,entities:[
+    {type:'bold',offset:0,length:2},
+    {type:'code',offset:3,length:5},
+    {type:'bold',offset:9,length:5},
+    {type:'pre',language:'ts',offset:text.indexOf('#'),length:5},
+    {type:'italic',offset:text.indexOf('конец'),length:5},
+  ]});
+});
+
+test('literal pipes in code survive both formatted tables and indented examples',async()=>{
+  const [table,example]=await telegramRequests('A|B\n---|---\n`a|b`|*цена*','    A|B\n    ---|---\n    x|y');
+  expect(table.body).toMatchObject({text:'A — B\na|b — цена',entities:[
+    {type:'code',offset:6,length:3},{type:'italic',offset:12,length:4},
+  ]});
+  expect(example.body).toMatchObject({text:'A|B\n---|---\nx|y',entities:[{type:'pre',offset:0,length:15}]});
+});
+
+test('overlapping styles are nested and a link in a quote keeps its clickable label',async()=>{
+  const [heading,quote]=await telegramRequests('### *до **и** после*','> *до [`тут`](https://example.org/a) после*');
+  expect(heading.body).toMatchObject({text:'до и после',entities:[
+    {type:'italic',offset:0,length:10},{type:'bold',offset:0,length:10},
+  ]});
+  expect(quote.body).toMatchObject({text:'до тут после',entities:[
+    {type:'italic',offset:0,length:12},{type:'text_link',offset:3,length:3,url:'https://example.org/a'},
+  ]});
+  expect(await telegramReplies('- a\n\n- b\n\nc','***','****')).toEqual(['• a\n\n• b\n\nc','───','───']);
 });
 
 test('formatting cannot expose a silence token or partially send the batch',async()=>{
@@ -174,7 +236,7 @@ test('escaped pipes are cell contents when detecting framing and delimiter paddi
     'A — B\n1 — |\n2 — 3',
     'A — B\n1 — |\n2 — 3',
     'A — B\n1| a — 2\n3 — 4\n\nбилеты |отели',
-    'A — B\n1 — 2\n3| a — 4\n\nбилеты | отели\\|',
+    'A — B\n1 — 2\n3| a — 4\n\nбилеты | отели|',
   ]);
 });
 
@@ -208,18 +270,20 @@ test('inline backticks and longer fenced examples leave following tables availab
   const table = 'A|B\n---|---\n1|2';
   const inline = '```Сводка```';
   const fenced = '````md\n```\n'+table+'\n````';
-  expect(await telegramReplies(inline+'\n\n'+table,fenced+'\n\n'+table)).toEqual([
-    inline+'\n\nA — B\n1 — 2',fenced+'\n\nA — B\n1 — 2',
-  ]);
+  const [span,block]=await telegramRequests(inline+'\n\n'+table,fenced+'\n\n'+table);
+  expect(span.body).toMatchObject({text:'Сводка\n\nA — B\n1 — 2',entities:[{type:'code',offset:0,length:6}]});
+  const code='```\n'+table;
+  expect(block.body).toMatchObject({text:code+'\n\nA — B\n1 — 2',entities:[{type:'pre',language:'md',offset:0,length:code.length}]});
 });
 
-test('ordinary pipes, incomplete tables and fenced examples stay verbatim',async()=>{
+test('ordinary pipes and incomplete tables stay verbatim, both types of fences protect their contents',async()=>{
   const example = '| A | B |\n|---|---|\n| 1 | 2 |';
-  const unchanged = [
-    '  чай | кофе\nвода | сок  ', 'A | B\n---|---', 'A | B\n---|---|---\n1 | 2',
-    '```md\n'+example+'\n```', '~~~\n'+example+'\n~~~',
-  ];
+  const unchanged = ['  чай | кофе\nвода | сок  ', 'A | B\n---|---', 'A | B\n---|---|---\n1 | 2'];
   expect(await telegramReplies(...unchanged)).toEqual(unchanged);
+  for (const fence of ['```','~~~']) {
+    const [request]=await telegramRequests(fence+'\n'+example+'\n'+fence);
+    expect(request.body).toMatchObject({text:example,entities:[{type:'pre',offset:0,length:example.length}]});
+  }
 });
 
 test('repeated labels that would overflow Telegram compact into one intact part in a full batch',async()=>{

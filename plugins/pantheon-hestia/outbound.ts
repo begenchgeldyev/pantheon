@@ -1,9 +1,9 @@
 import {active} from './admission.ts';
 import {command,type Access,type JobRef,type Origin,type Result,type Scope,type TrustedTurn} from './contracts.ts';
-import {formatReply,type Bold} from './formatting.ts';
+import {formatReply,type ReplyEntity} from './formatting.ts';
 
 export type Part = {kind:'text';text:string} | {kind:'voice'|'photo';ref:string} | {kind:'reaction';emoji:string};
-export type OutgoingPart = Part & {entities?:Bold[]};
+export type OutgoingPart = Part & {entities?:ReplyEntity[]};
 type Source = Origin | JobRef;
 type Target = Scope & {topic:string;message?:string};
 type Route = Scope & {topic:string;epoch:number;open:boolean;current:boolean};
@@ -56,7 +56,7 @@ export async function deliver(source:Source, parts:Part[], io:DeliveryIO,slot:'p
   const batch = structuredClone(parts);
   const fixed = structuredClone(source);
   // Receipts use the visible text. Only the transport gets derived formatting.
-  const formatting = new Map<Part,Bold[]>();
+  const formatting = new Map<Part,ReplyEntity[]>();
   if ('actor' in fixed && slot === 'part') {
     for (const part of batch) if (part.kind === 'text') {
       const {text,entities} = formatReply(part.text,textLimit);

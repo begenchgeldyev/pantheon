@@ -7,6 +7,24 @@ and [gateway boundary](adr/0012-shared-agent-boundary.md), as amended for
 switch and separate owner authorization. An offline pass is evidence about the
 code, not about a Telegram account, a provider subscription or delivery.
 
+## Telegram text replies
+
+Hestia converts ordinary reply text into visible text and Telegram entities.
+Headings use bold. Lists, task boxes, rules and tables use readable text.
+Emphasis, strikethrough, spoilers, quotes and code use native formatting.
+For a quote containing a web link, keep the clickable link and omit the
+incompatible quote style. Only HTTP(S) links without credentials become
+clickable entities. Image syntax creates a link without fetching media.
+HTML stays literal. Jobs and confirmation questions keep their original text.
+
+The passive installer ships the unmodified `lib/marked.esm.js` and `LICENSE`
+from [marked 18.4.5](https://www.npmjs.com/package/marked/v/18.4.5) as
+`marked.esm.js` and `marked.LICENSE`. This keeps fixture runs and plugin
+installation offline. To update, unpack the pinned npm tarball without
+running scripts, replace both files, and run the outbound and installer
+fixtures. The current tarball SHA-256 is
+`7db5d969e99905b55ca9e87144889738676cfc248e83b59423978bcb0713c0ee`.
+
 ## Image replies
 
 When a participant asks for photos, use `photo` with
