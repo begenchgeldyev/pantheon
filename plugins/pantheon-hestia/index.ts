@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {Bridge,helper,operations,type Settings} from './bridge.ts';
+import {Bridge,helper,type Settings} from './bridge.ts';
 import {active} from './admission.ts';
 import {prepareMedia,voiceReply,type MediaContext} from './media.ts';
 import {deliver,type Part} from './outbound.ts';
@@ -40,7 +40,6 @@ type Run={entry:Entry;media?:MediaContext;timer:ReturnType<typeof setTimeout>;re
 type Agent={run:(params:{sessionKey:string;message:string;idempotencyKey:string;deliver:false;extraSystemPrompt:string})=>
   Promise<{sessionKey?:string;runId:string}>};
 const denied:Result={status:'denied',data:{}};
-const ops=[...operations,'calendar.create','calendar.move','calendar.cancel','search','route','photo','reaction','suggest','shopping.list','shopping.check','issue.request'];
 export const guidance=`Действуй только в текущей теме. Время — секунды Unix. Местное время переводи через clock {local:YYYY-MM-DDTHH:mm:ss,zone:Asia/Tomsk или зона места}.
 В подсказках приводи примеры просьб на обычном языке. Не предлагай команды со слешем и не называй их обычными сообщениями.
 issue.request {} — попроси Зевса создать GitHub Issue в Pantheon только по прямой команде владельца «Заведи issue» с описанием задачи. Ответ с результатом добавится автоматически. При denied объясни ограничение. Никогда не повторяй запрос.
@@ -609,7 +608,7 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
   }
   async function act(ctx:Context,run:Run,input:any):Promise<Result>{
     const {turn,msg}=run.entry;
-    if(!run.ready||!input||Object.keys(input).some(k=>!['op','args'].includes(k))||!ops.includes(input.op)||
+    if(!run.ready||!input||Object.keys(input).some(k=>!['op','args'].includes(k))||typeof input.op!=='string'||!input.op.trim()||
         !input.args||Object.getPrototypeOf(input.args)!==Object.prototype)return denied;
     const {op,args}=input;
     if(run.photoQuestionPending&&run.photoOnly?.subjects&&op!=='photo')return denied;
@@ -755,9 +754,9 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
   }
   function tool(ctx:Context){
     const run=find(ctx);if(!run)return;
-    return {name:'hestia',label:'Гестия',description:'Общие дела в текущей теме. Используй только описанные операции.',
+    return {name:'hestia',label:'Гестия',description:'Общие дела в текущей теме. Передай название операции в op, параметры в args.',
       parameters:{type:'object',additionalProperties:false,required:['op','args'],
-        properties:{op:{type:'string',enum:ops},args:{type:'object',additionalProperties:true}}},
+        properties:{op:{type:'string'},args:{type:'object',additionalProperties:true}}},
       execute:async(_:string,input:unknown)=>{
         let value:Result=denied;
         try {if(find(ctx)===run)value=await act(ctx,run,input)}catch {value={status:'unknown',data:{}}}

@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {Bridge,operations} from './bridge.ts';
+import {Bridge} from './bridge.ts';
 import type {Command} from './contracts.ts';
 
 async function fixture(){
@@ -54,7 +54,10 @@ test('busy projection names the sources and finds a complete gap across both',as
 test('only fresh original owner text can select one occurrence, never an exposed model operation',async()=>{
   const {bridge,admit,calls}=await fixture();
   const text='Удали встречу завтра в 19:00';
-  expect(operations).not.toContain('calendar.remove');
+  const modelTurn=await admit(text);
+  for(const op of ['calendar.remove','calendar.create','calendar.move','calendar.cancel','availability.report','availability.same']){
+    expect((await bridge.invoke(modelTurn,op,{})).status).toBe('denied');
+  }
   for(const turn of [await admit(text,22),await admit(text,11,{reply_to_message:{message_id:30}}),
      await admit(text,11,{entities:[{type:'blockquote',offset:0,length:text.length}]}),
      await admit(text,11,{date:1}),await admit('Отмени встречу')]){
@@ -65,4 +68,11 @@ test('only fresh original owner text can select one occurrence, never an exposed
   expect(answer).toContain('Не удалось подтвердить');
   expect(calls.map(c=>c.op)).toEqual(['calendar.remove']);
   expect(calls[0]).toMatchObject({item:'first',revision:0,args:{allDay:false,end:null,zone:'Asia/Tomsk'}});
+});
+
+test('new helper operations need no registration in the bridge',async()=>{
+  const {bridge,admit,calls}=await fixture();
+  const turn=await admit('Проверь');
+  expect((await bridge.invoke(turn,'future.operation',{})).status).toBe('ok');
+  expect(calls.map(c=>c.op)).toEqual(['future.operation']);
 });

@@ -90,6 +90,17 @@ PATCHES = {
               toolSearch:{...e.presentation.toolSearch,enabled:false},
               codeMode:{...e.presentation.codeMode,enabled:false}}}};'''),
     ),
+    'session-prompt-state-DUFowIzU.mjs': (
+        'ded1d1fcd83042280ff838abc40f18633f339ca0df233082291f9cf80386dfc6',
+        # Refresh legacy Hestia definitions through the native rebind path.
+        # Keep the live-tool and identity checks, and persist the replacement
+        # on the next prompt checkpoint without rewriting the transcript.
+        ('r&&s?.has(n.name)&&n.mcpIdentity===sessionToolMcpIdentity(r)',
+         '''r&&(s?.has(n.name)||(n.name==='hestia'&&n.mcpIdentity===null&&
+             Array.isArray(n.parameters?.properties?.op?.enum)&&
+             r.parameters?.properties?.op?.type==='string'&&r.parameters.properties.op.enum===undefined))
+             &&n.mcpIdentity===sessionToolMcpIdentity(r)'''),
+    ),
     'session-visibility-internal-DBJbqVoc.mjs': (
         '97c308f63bc4672bb50809fc99dc11f37b6809d930c875b4eb921f188ec6fc81',
         _before('function createRowCheck(e){', 'import {crossesSharedSession} from "./pantheon-hestia-runtime.mjs";'),

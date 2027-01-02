@@ -539,6 +539,21 @@ test('existing topic drops the unusable dispatcher pin while private agents keep
   for(const id of ['zeus','main','seneca'])assert.ok(create(id,`agent:${id}:main`).toolSearchControlsEnabled);
 });
 
+test('legacy operation migration leaves unrelated pins and unavailable tools alone',async()=>{
+  const {h:prepare}=await load('session-prompt-state-DUFowIzU');
+  const parameters={type:'object',properties:{op:{type:'string',enum:['old']}}};
+  const saved=name=>({name,description:'saved',parameters,mcpIdentity:null});
+  const data={historyId:null,routeKey:'direct',toolPolicy:'fixture',tools:[saved('hestia'),saved('other')]};
+  const entries=[{type:'custom',customType:'openclaw.system-prompt',data}];
+  const live=name=>({name,description:'current',execute:assert.fail,
+    parameters:{type:'object',properties:{op:{type:'string'}}}});
+  const restore=tools=>prepare({state:{},entries,routeKey:data.routeKey,toolPolicy:data.toolPolicy,tools});
+  const [hestia,other]=restore([live('hestia'),live('other')]);
+  assert.equal(hestia.parameters.properties.op.enum,undefined);
+  assert.deepEqual(other.parameters,parameters);
+  assert.deepEqual(restore([])[0].parameters,parameters);
+});
+
 test('no household crossover through wrapped, deferred or indirect tools', async t=>{
   const {s:wrap}=await load('agent-tools.before-tool-call.wrapper-DYnQlrMz');
   const {O:setConfig,t:clear}=await load('runtime-snapshot-CHOx-IX-');

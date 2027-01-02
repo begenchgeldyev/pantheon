@@ -23,11 +23,6 @@ type RPC=(request:Record<string,unknown>,confirm?:()=>boolean)=>Promise<any>;
 type Source=Origin|JobRef;
 const denied:Result={status:'denied',data:{}};
 const now=()=>Math.floor(Date.now()/1000);
-export const operations=['context','clock','memory.add','memory.correct','memory.forget','calendar.busy',
-  'calendar.list','budget.list','budget.trip','watch.list',
-  'reminder.create','reminder.change','reminder.list','reminder.cancel','reminder.rules',
-  'watch.start','watch.stop','watch.change','budget.add','budget.correct','budget.cashback','budget.delete','budget.totals'] as const;
-type Operation=typeof operations[number];
 const writes=['calendar.create','calendar.move','calendar.cancel'] as const;
 const reserved=['actor','account','forum','topic','source','update','epoch','message','grant','policy','scope',
   'path','helper','worker','capability','sessionKey','item','job','approved','evidence','target','booking','quote','originalAt','effectiveReminder'];
@@ -272,8 +267,11 @@ export class Bridge {
     }
     return outcome;
   }
-  async invoke(ctx:TrustedTurn|JobRef,op:Operation,args:Data):Promise<Result>{
-    if(!operations.includes(op)||!('origin' in ctx)||!this.turns.has(ctx)||!this.allowed(ctx,op))return denied;
+  async invoke(ctx:TrustedTurn|JobRef,op:string,args:Data):Promise<Result>{
+    if(typeof op!=='string'||!('origin' in ctx)||!this.turns.has(ctx)||!this.allowed(ctx,op))return denied;
+    // Only the trusted calendar and availability flows can perform these writes.
+    // Other operations go to the helper, which owns their dispatch and validation.
+    if(op==='calendar.remove'||op.startsWith('availability.')||writes.some(write=>write===op))return denied;
     try {
       const msg=this.turns.get(ctx)!;
       if(op.startsWith('reminder.') && op!=='reminder.list' &&

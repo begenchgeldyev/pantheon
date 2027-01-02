@@ -756,6 +756,48 @@ async function stagedGateway(t,research=false,status,names,afterSubmit){
   return {gateway,bridge,home,search,requests,provider,sent,load,native,root,incoming,toolFor,scheduled,unbind:()=>{bound=false;}};
 }
 
+test('existing topic validates routes and future operations without a saved operation list',async t=>{
+  const {gateway,requests,incoming,toolFor,provider,sent,root,native,load}=await stagedGateway(t);
+  const text='Попробуй ещё раз рассчитать расстояние от отеля до пляжа';
+  await incoming('test',update(239,text));await gateway.idle();
+  const [{sessionKey,idempotencyKey:runId}]=requests;
+  const ctx={sessionKey,runId,agentId:'hestia'};
+  const tool=await toolFor(ctx);
+  assert.ok(await globalThis[Symbol.for('pantheon.hestia.payload')](ctx,{input:[{role:'user',content:text}]}));
+  const args={from:'Example Villa, Unawatuna, Sri Lanka',to:'Unawatuna Beach, Unawatuna, Sri Lanka',mode:'walking'};
+  const input={op:'route',args};
+  let visible=tool;
+  if(root){
+    const {n:route,h:prepare,v:pinned}=await native('session-prompt-state-DUFowIzU');
+    const {validateToolArguments}=await import(join(root,'node_modules/@openclaw/ai/dist/validation.mjs'));
+    const routeKey=route({provider:'cliproxy-gpt',model:'pantheon-team-astra',api:'openai-responses',surface:'direct'});
+    const parameters=structuredClone(tool.parameters);
+    parameters.properties.op={type:'string',enum:['context','search']};
+    const old={name:'hestia',description:'Old tool',parameters,mcpIdentity:null};
+    const session={state:{},toolPolicy:'fixture',routeKey,entries:[{type:'custom',customType:'openclaw.system-prompt',
+      data:{historyId:null,routeKey,toolPolicy:'fixture',tools:[old]}}]};
+    [visible]=prepare({...session,tools:[tool]});
+    const validate=args=>validateToolArguments(visible,{type:'toolCall',id:'fixture',name:'hestia',arguments:args});
+    assert.deepEqual(validate(input),input);
+    assert.deepEqual(validate({op:'future.operation',args:{}}),{op:'future.operation',args:{}});
+    assert.equal(pinned(session)[0].parameters.properties.op.enum,undefined);
+    assert.deepEqual(old.parameters.properties.op.enum,['context','search']);
+  }
+  assert.equal(visible.parameters.properties.op.enum,undefined);
+  assert.equal((await visible.execute('unknown',{op:'future.operation',args:{}})).details.status,'denied');
+  const {placePins,route}=await load('maps');
+  const pins=placePins([{label:args.from,aliases:[],lat:6.012,lon:80.251},
+    {label:args.to,aliases:[],lat:6.013,lon:80.252}]);
+  provider.directions=(request,original,current,signal)=>route(request,original,[],pins,async url=>{
+    assert.match(url,/routed-foot/);
+    return {code:'Ok',routes:[{distance:91.9,duration:75.6}],waypoints:[{distance:5},{distance:0}]};
+  },{current,signal});
+  assert.equal((await visible.execute('fixture',input)).details.status,'ok');
+  await gateway.end({success:true,runId,messages:[{role:'assistant',content:'NO_REPLY'}]},ctx);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].part.text,/90 м.*2 мин/);
+});
+
 test('model-visible forum tool resolves Tomsk time and schedules one reminder for a shared screening',async t=>{
   const {gateway,home,requests,incoming,toolFor,sent}=await stagedGateway(t);
   calendarFixture(home);
