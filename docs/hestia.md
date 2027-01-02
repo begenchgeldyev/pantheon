@@ -39,7 +39,7 @@ same topic. See [ADR 0022](adr/0022-hestia-public-photos.md).
 
 Hestia interprets the conversation, including short replies such as
 «Ещё разок». The gateway accepts valid Commons calls regardless of how
-the participant phrased the message. See [ADR 0023](adr/0023-hestia-photo-intent.md).
+the participant phrased the message. See [ADR 0025](adr/0025-hestia-photo-intent.md).
 
 Respect «Фото не нужны». Do not call the tool to discuss storage or
 editing of existing photos. Hestia follows these instructions when choosing
