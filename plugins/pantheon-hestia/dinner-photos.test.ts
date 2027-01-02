@@ -236,7 +236,9 @@ test('the route tool owns the answer and rejects a second search after calculati
   expect(f.sent[0].body.text).toContain('380 м');
   expect(f.sent[0].body.text).toContain('5 мин');
   expect(f.sent[0].body.text).not.toContain('Выдумка');
-  expect(JSON.stringify(f.sent[0].body.entities)).toContain('fossgis_osrm_foot');
+  expect(f.sent[0].body.text).not.toContain('OSRM');
+  expect(f.sent[0].body.text).toEndWith('Открыть в Google Maps');
+  expect(JSON.stringify(f.sent[0].body.entities)).toContain('www.google.com/maps/dir/');
 });
 
 test('a follow-up can research uncatalogued places from this topic without sending the conversation',async()=>{

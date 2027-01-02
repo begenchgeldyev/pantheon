@@ -21,10 +21,9 @@ test('operator pins bypass fuzzy matches and the rendered route uses the walking
   expect(rendered.text).toContain('90 м');
   expect(rendered.text).toContain('2 мин');
   const links=rendered.entities.filter(entity=>entity.type==='text_link');
-  expect(links).toHaveLength(2);
-  expect(links[0].url).toContain('fossgis_osrm_foot');
-  expect(links[1].url).toContain('destination=6.013,80.252&travelmode=walking');
-  expect(rendered.text.split('\n').at(-1)).toBe('Маршрут OSRM · Открыть в Google Maps');
+  expect(links).toHaveLength(1);
+  expect(links[0].url).toBe('https://www.google.com/maps/dir/?api=1&origin=6.012,80.251&destination=6.013,80.252&travelmode=walking');
+  expect(rendered.text.split('\n').at(-1)).toBe('Открыть в Google Maps');
 });
 
 test('both geocodes must match, even if a hotel outranks a beach or another city has a namesake',async()=>{
@@ -33,14 +32,18 @@ test('both geocodes must match, even if a hotel outranks a beach or another city
     urls.push(url);
     if(urls.length===1)return {features:[feature('Example Villa','Colombo'),feature('Example Villa')]};
     if(urls.length===2)return {features:[feature('Example Beach Hotel'),feature('Example Beach','Galle',80.27)]};
-    return {...path,routes:[{distance:2578,duration:4200}]};
+    return {...path,routes:[{distance:2578,duration:4200}],waypoints:[{distance:0},{distance:38.7}]};
   },guard);
   expect(urls.map(url=>new URL(url).searchParams.get('q'))).toEqual([args.from,args.to,null]);
   expect(urls[2]).toContain('/routed-car/route/v1/car/80.26,6.011;80.27,6.011');
   expect(result.data.reply).toContain('2,6 км');
   expect(result.data.reply).toContain('1 ч 10 мин');
   expect(result.data.reply).toContain('без учёта пробок');
-  expect(formatReply(String(result.data.reply),4096).entities.filter(e=>e.type==='text_link')).toHaveLength(2);
+  const rendered=formatReply(String(result.data.reply),4096);
+  const links=rendered.entities.filter(e=>e.type==='text_link');
+  expect(links).toHaveLength(1);
+  expect(links[0].url).toContain('travelmode=driving');
+  expect(rendered.text.split('\n').slice(-2)).toEqual(['От конца пути до цели ещё около 39 м по прямой.','Открыть в Google Maps']);
 });
 
 test('ambiguous and fuzzy guesses do not become waypoints',async()=>{

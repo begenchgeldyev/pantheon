@@ -125,9 +125,8 @@ function routeReply(from:Place,to:Place,mode:Mode,meters:number,minutes:number,o
   const walk=mode==='walking';
   const distance=meters<1000?Math.max(1,Math.round(meters/10))*10+' м':(meters/1000).toLocaleString('ru-RU',{maximumFractionDigits:1})+' км';
   const time=minutes<60?minutes+' мин':Math.floor(minutes/60)+' ч'+(minutes%60?' '+minutes%60+' мин':'');
-  const url='https://www.openstreetmap.org/directions?engine=fossgis_osrm_'+(walk?'foot':'car')+'&route='+coords(from)+'%3B'+coords(to);
   const google='https://www.google.com/maps/dir/?api=1&origin='+coords(from)+'&destination='+coords(to)+'&travelmode='+mode;
   const details=offsets.flatMap((m,i)=>m>15?[(i?'От конца пути до цели':'От старта до дороги')+' ещё около '+m+' м по прямой.']:[]);
   return [from.label+' → '+to.label,(walk?'Пешком':'На машине без учёта пробок')+' около **'+distance+'**, примерно **'+time+'**.',
-    ...details,'[Маршрут OSRM]('+url+') · [Открыть в Google Maps]('+google+')'].join('\n');
+    ...details,'[Открыть в Google Maps]('+google+')'].join('\n');
 }
