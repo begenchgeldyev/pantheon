@@ -20,10 +20,11 @@ test('operator pins bypass fuzzy matches and the rendered route uses the walking
   expect(rendered.text).toContain('Example Villa → Beach entrance');
   expect(rendered.text).toContain('90 м');
   expect(rendered.text).toContain('2 мин');
-  expect(JSON.stringify(rendered.entities)).toContain('fossgis_osrm_foot');
-  expect(JSON.stringify(rendered.entities)).toContain('destination=6.013,80.252&travelmode=walking');
-  expect(JSON.stringify(rendered.entities)).toContain('/fixthemap');
-  expect(JSON.stringify(rendered.entities)).toContain('/copyright');
+  const links=rendered.entities.filter(entity=>entity.type==='text_link');
+  expect(links).toHaveLength(2);
+  expect(links[0].url).toContain('fossgis_osrm_foot');
+  expect(links[1].url).toContain('destination=6.013,80.252&travelmode=walking');
+  expect(rendered.text.split('\n').at(-1)).toBe('Маршрут OSRM · Открыть в Google Maps');
 });
 
 test('both geocodes must match, even if a hotel outranks a beach or another city has a namesake',async()=>{
@@ -39,6 +40,7 @@ test('both geocodes must match, even if a hotel outranks a beach or another city
   expect(result.data.reply).toContain('2,6 км');
   expect(result.data.reply).toContain('1 ч 10 мин');
   expect(result.data.reply).toContain('без учёта пробок');
+  expect(formatReply(String(result.data.reply),4096).entities.filter(e=>e.type==='text_link')).toHaveLength(2);
 });
 
 test('ambiguous and fuzzy guesses do not become waypoints',async()=>{

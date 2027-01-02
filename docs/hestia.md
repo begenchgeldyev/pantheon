@@ -215,8 +215,11 @@ outside the plugin. These example coordinates are synthetic.
 The two points and mode go to [FOSSGIS OSRM](https://routing.openstreetmap.de/about.html).
 Requests are spaced by at least 1.1 seconds per gateway. Use these public
 services only for occasional personal questions. They can log requests and
-offer no uptime guarantee. No periodic queries or bulk geocoding. The reply
-includes attribution, a correction link and navigation links. Car estimates
+offer no uptime guarantee. No periodic queries or bulk geocoding. Route replies
+end with the OSRM and Google Maps navigation links. Ask Hestia for map help
+(«Справка о картах») for the data source and correction link.
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) ·
+[Fix the map](https://www.openstreetmap.org/fixthemap). Car estimates
 exclude live traffic. The distance follows the mapped network. Report gaps
 over 15 m to the nearest routable point separately and reject gaps over 100 m.
 

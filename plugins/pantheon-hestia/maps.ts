@@ -129,6 +129,5 @@ function routeReply(from:Place,to:Place,mode:Mode,meters:number,minutes:number,o
   const google='https://www.google.com/maps/dir/?api=1&origin='+coords(from)+'&destination='+coords(to)+'&travelmode='+mode;
   const details=offsets.flatMap((m,i)=>m>15?[(i?'От конца пути до цели':'От старта до дороги')+' ещё около '+m+' м по прямой.']:[]);
   return [from.label+' → '+to.label,(walk?'Пешком':'На машине без учёта пробок')+' около **'+distance+'**, примерно **'+time+'**.',
-    ...details,'[Маршрут OSRM]('+url+') · [Открыть в Google Maps]('+google+')',
-    '© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) · [Исправить карту](https://www.openstreetmap.org/fixthemap)'].join('\n');
+    ...details,'[Маршрут OSRM]('+url+') · [Открыть в Google Maps]('+google+')'].join('\n');
 }
