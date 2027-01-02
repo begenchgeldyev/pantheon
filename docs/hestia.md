@@ -37,9 +37,15 @@ subjects. If the model skips the call on a short follow-up, the plugin
 can recover clearly marked place names from the previous answer in the
 same topic. See [ADR 0022](adr/0022-hestia-public-photos.md).
 
-A refusal such as «Фото не нужны» stops both catalogue and free-name
-lookups. Discussing storage or editing of existing photos does not request
-a lookup. Never search for participant names, including inflected forms.
+Hestia interprets the conversation, including short replies such as
+«Ещё разок». The gateway accepts valid Commons calls regardless of how
+the participant phrased the message. See [ADR 0023](adr/0023-hestia-photo-intent.md).
+
+Respect «Фото не нужны». Do not call the tool to discuss storage or
+editing of existing photos. Hestia follows these instructions when choosing
+tools. The gateway also avoids automatic lookups in those cases when
+the tool is skipped. Never search for participant names, including
+inflected forms.
 
 For requests such as «Дай варианты с фотографиями», keep the recipes
 in the final answer, even if a photo lookup fails. Use short, recognizable

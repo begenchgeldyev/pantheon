@@ -1,6 +1,6 @@
 import {afterEach,expect,spyOn,test} from 'bun:test';
 import * as Module from 'node:module';
-import {namedPhotos,previousPlaces,wantsPhotos} from './photos.ts';
+import {namedPhotos,previousPlaces,wantsIllustratedOptions} from './photos.ts';
 import * as images from '../../deploy/image-reply.mjs';
 import {Bridge,type Settings} from './bridge.ts';
 import {start} from './index.ts';
@@ -1002,16 +1002,13 @@ test('photo names work without a catalogue, including names outside the travel e
   expect(f.sent.map(x=>x.method)).toEqual(['sendPhoto']);
 });
 
-test('reject the whole free-name selection before lookup, including unsolicited queries and meal overrides',async()=>{
+test('reject the whole free-name selection before lookup, including invalid names and meal overrides',async()=>{
   const f=await fixture();
   const names=['Jungle Beach'];
   for(const args of [{names:[]},{names:[...names,'jungle beach']},{names:[...names,null]},
     {names:Array.from({length:11},(_,i)=>'Island '+i)},{names,generate:true},{names,count:3},{names,target:22},
     ...['https://example.org','/tmp/file','@user','Beach\nsecret','код 123456','Hotel 9999999999','мой пароль'].map(s=>({names:[...names,s]}))]){
     expect((await f.turn('Покажи фотографии мест','Уточни название?',{op:'photo',args})).status).toBe('denied');
-  }
-  for(const text of ['Как дела?','Не присылай фото','Пожалуйста, без фото']){
-    expect((await f.turn(text,'Хорошо',{op:'photo',args:{names}})).status).toBe('denied');
   }
   expect(f.queries).toEqual([]);
   await f.suggest([0]);
@@ -1071,9 +1068,9 @@ test('a category lookup works for other public names when full text search misse
 
 test('recognize Russian photo inflections while respecting refusals',()=>{
   for(const word of ['фотографиями','фотографией','фотками','картинками','иллюстрациями','снимками','фоткой','фото'])
-    expect(wantsPhotos('Варианты с '+word)).toBeTrue();
+    expect(wantsIllustratedOptions('Варианты с '+word)).toBeTrue();
   for(const text of ['без фотографий','Не присылай мне фотографии','без картинок','фотографировать','Фотограф пришёл'])
-    expect(wantsPhotos(text)).toBeFalse();
+    expect(wantsIllustratedOptions(text)).toBeFalse();
 });
 
 test('keep the recipes before a tool call when the final answer is silent',async()=>{
@@ -1092,7 +1089,7 @@ test('meat-free options do not use a meat illustration',async()=>{
 const mealCall={op:'photo',args:{names:['pilaf','pizza']}};
 const twoMeals='**1. Плов**\nПромой рис.\n**2. Пицца**\nРаскатай тесто.';
 
-test('photo privacy: decline and storage questions block automatic and explicit photo paths',async()=>{
+test('photo privacy: decline and storage questions never trigger automatic searches',async()=>{
   const f=await fixture();
   for(const text of ['Дай варианты ужина. Фото не нужны.','Дай варианты. Не добавляй фотографии.',
     'Предложи ужин без фото','Только текст, пожалуйста.','Фотографий не надо','Дай варианты ужина, только не с фотографиями.',
@@ -1100,14 +1097,12 @@ test('photo privacy: decline and storage questions block automatic and explicit 
     'Как работать с фотографиями?','Мне нужна помощь с фото на телефоне.',
     'Фотографии занимают много места. Предложи варианты.','Какие есть варианты для хранения фото?','Что делать с фотографиями на телефоне?']){
     const reply=text.includes('хран')?'**1. Семейный архив**\n**2. Личная папка для Лены**':recipes;
-    for(const args of [undefined,mealCall.args,{subject:'pizza'},{subjects:['pizza','pilaf']}]){
-      const response=await f.turn(text,reply,args&&{op:'photo',args});
-      if(args)expect(response.status).toBe('denied');
-      expect(f.sent.map(x=>x.method)).toEqual(['sendMessage']);
-      expect(f.sent[0].body.text).toBe(reply.replaceAll('**',''));
-      expect(f.queries).toEqual([]);
-      expect(f.alternatives).toEqual([]);
-    }
+    await f.turn(text,reply);
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMessage']);
+    expect(f.sent[0].body.text).toBe(reply.replaceAll('**',''));
+    expect(f.queries).toEqual([]);
+    expect(f.alternatives).toEqual([]);
+    expect(f.prompt).toContain('При отказе от фото');
   }
 });
 
@@ -1230,12 +1225,13 @@ for(const format of ['messages','responses'] as const){
   });
 }
 
-test('explicit photo retries respect refusals and discussion of existing photos',async()=>{
+test('automatic retries respect refusals and discussion of existing photos',async()=>{
   const f=await fixture();
   for(const text of ['Не пробуй отправлять фотографии заново','Не повторяй фото','Не надо повторно отправлять фотографии',
     'Попробуй фотографии заново, но без фото','Попробуй восстановить фотографии заново','Попробуй обработать фото ещё раз',
     'Попробуй ещё раз','Попробуй разобраться с фотографиями','Попробуй сохранить семейные фотографии']){
-    expect((await f.turn(text,'Хорошо.',retryCall)).status).toBe('denied');
+    await f.turn(text,'Хорошо.');
+    expect(f.sent.map(x=>x.body.text)).toEqual(['Хорошо.']);
     expect(f.queries).toEqual([]);
   }
   for(const text of ['Попробуй снова отправить фото','Повтори фото','Можешь попробовать ещё раз прикрепить фотографии?',
@@ -1244,3 +1240,30 @@ test('explicit photo retries respect refusals and discussion of existing photos'
     expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup']);
   }
 });
+
+for(const format of ['messages','responses'] as const){
+  test(format+' the model can attach public photos without trigger words or an approved phrase',async()=>{
+    const f=await fixture([],format);
+    const phrases=['Ещё разок 🙏','А теперь все три вместе','С фоточками бы!','Попробуй ещё раз',
+      'Сможешь их показать?','📷','Как насчёт иллюстраций к каждому?', 'Same again please',
+      'Рецепт без фото на обложке, а снимки приложи отдельно.'];
+    for(const text of phrases){
+      const r=await f.turn(text,text==='Попробуй ещё раз'?rejectedReply:'NO_REPLY',retryCall);
+      expect(r).toEqual({status:'ok',data:{attached:3}});
+      expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup']);
+      expect(JSON.parse(f.sent[0].body.get('media'))).toHaveLength(3);
+    }
+    expect(f.queries).toEqual(phrases.flatMap(()=>retryCall.args.names.map(name=>name+' filetype:bitmap')));
+  });
+
+  test(format+' an unrecognized phrase preserves accompanying advice and all three public lookup forms',async()=>{
+    const f=await fixture([],format);
+    for(const args of [mealCall.args,{subject:'pizza'},{subjects:['pilaf','pizza']}]){
+      const answer='Нарежь лук и раскатай тесто.';
+      const r=await f.turn('Попробуй с картинками, как вчера, и напомни шаги',answer+'\n\n'+links,{op:'photo',args});
+      expect(r.status).toBe('ok');
+      expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','subject' in args?'sendPhoto':'sendMediaGroup']);
+      expect(f.sent[0].body.text).toBe(answer);
+    }
+  });
+}
