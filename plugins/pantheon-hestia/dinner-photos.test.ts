@@ -1187,3 +1187,60 @@ test('inline photo links leave instructions and readable labels intact',async()=
   expect(f.sent.map(x=>x.method)).toEqual(['sendMessage','sendPhoto']);
   expect(f.sent[0].body.text).toBe('Промой рис, рецепт\nДобавь специи по вкусу.\nЗапекай 20 минут.\nНарежь овощи.');
 });
+
+const retry='Попробуй фотографии заново';
+const retryCall={op:'photo',args:{names:['roast chicken with potato wedges','chicken stuffed potatoes','potato pancakes with chicken']}};
+const rejectedReply='Снова не получилось. Сервис отклонил запрос на фотографии всех трёх блюд.';
+for(const format of ['messages','responses'] as const){
+  test(format+' retry the three dinner photos with the original tool arguments',async()=>{
+    const f=await fixture([],format);
+    const result=await f.turn(retry,rejectedReply,retryCall);
+    expect(result).toEqual({status:'ok',data:{attached:3}});
+    expect(f.queries).toEqual(retryCall.args.names.map(name=>name+' filetype:bitmap'));
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup']);
+    expect(JSON.parse(f.sent[0].body.get('media')).map((row:any)=>row.caption.split(' · ')[0]))
+      .toEqual(['Курица с картофелем','Фаршированный картофель','Драники с мясной начинкой']);
+  });
+
+  test(format+' retry recovers only the requested headings after an earlier denial in the same topic',async()=>{
+    const f=await fixture([],format);
+    await f.turn('Предложи ужин',recipes);
+    const history=[...f.history.values()][0];
+    const user=JSON.parse(history[0].content);
+    history[0].content=JSON.stringify({...user,text:dinnerRequest});
+    history.push({role:'user',content:JSON.stringify({...user,text:retry})},
+      {role:'tool',call:retryCall,content:JSON.stringify({status:'denied',data:{}})},
+      {role:'assistant',content:rejectedReply});
+    await f.turn(retry,rejectedReply,undefined,78);
+    expect(f.queries).toEqual([]);
+    await f.turn('Попробуй ещё раз прикрепить фотографии',rejectedReply);
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup']);
+    expect(f.queries).toEqual(['Картошка по-деревенски с курочкой','Картофельные лодочки с курицей',
+      'Хрустящие драники с курицей'].map(name=>name+' filetype:bitmap'));
+    await f.turn('Что нового?',recipes);
+    await f.turn(retry,rejectedReply);
+    expect(f.queries).toHaveLength(3);
+  });
+
+  test(format+' retry reuses a catalogue selection without overriding it',async()=>{
+    const f=await fixture([],format);
+    await f.suggest([3,4]);
+    await f.turn('Повтори отправку фотографий',links);
+    await f.photos([3,4]);
+  });
+}
+
+test('explicit photo retries respect refusals and discussion of existing photos',async()=>{
+  const f=await fixture();
+  for(const text of ['Не пробуй отправлять фотографии заново','Не повторяй фото','Не надо повторно отправлять фотографии',
+    'Попробуй фотографии заново, но без фото','Попробуй восстановить фотографии заново','Попробуй обработать фото ещё раз',
+    'Попробуй ещё раз','Попробуй разобраться с фотографиями','Попробуй сохранить семейные фотографии']){
+    expect((await f.turn(text,'Хорошо.',retryCall)).status).toBe('denied');
+    expect(f.queries).toEqual([]);
+  }
+  for(const text of ['Попробуй снова отправить фото','Повтори фото','Можешь попробовать ещё раз прикрепить фотографии?',
+    'Пришли ещё раз фотографии этих блюд','Давай заново фото','Фотографии ещё раз, пожалуйста','Попробуй с фотографиями ещё раз']){
+    expect((await f.turn(text,'NO_REPLY',retryCall)).status).toBe('ok');
+    expect(f.sent.map(x=>x.method)).toEqual(['sendMediaGroup']);
+  }
+});

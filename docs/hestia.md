@@ -48,7 +48,13 @@ headings from the current answer are considered and the same name checks
 apply. A rejected call does not trigger a new lookup from headings.
 The gateway removes links while preserving instructions, splits long
 answers into Telegram messages and submits the text before the album.
-If an upload goes unconfirmed, it does not retry the album.
+If an upload goes unconfirmed, it does not retry the album automatically.
+
+An explicit follow-up such as «Попробуй фотографии заново» requests the
+photos again. If the tool is skipped, the gateway can recover numbered
+bold headings from the last combined request in this topic, even after
+consecutive retries. Any intervening unrelated request ends that context.
+The gateway validates the headings again and ignores past tool arguments.
 
 A named lookup that yields no JPEG can use a Commons category or a
 known example from Commons file metadata. The caption describes the

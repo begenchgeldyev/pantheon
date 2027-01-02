@@ -7,7 +7,7 @@ import {Bridge,helper,operations,type Settings} from './bridge.ts';
 import {active} from './admission.ts';
 import {prepareMedia,voiceReply,type MediaContext} from './media.ts';
 import {deliver,type Part} from './outbound.ts';
-import {commonsAlternative,namedPhotos,optionNames,previousPlaces,photoRequest,type PhotoRequest} from './photos.ts';
+import {commonsAlternative,namedPhotos,optionNames,previousPlaces,photoRequest,photoRetry,type PhotoRequest} from './photos.ts';
 import {Providers,privateText,type Photo} from './providers.ts';
 import {startScheduler,tick} from './scheduler.ts';
 import type {Data,Result,TrustedTurn} from './contracts.ts';
@@ -35,7 +35,7 @@ type StoreTurn=ReturnType<StoreChecks['begin']>;
 type Entry={store:StoreTurn;turn:TrustedTurn;msg:Message;research?:Research;issue?:IssueRequest};
 type Status={setQueued():Promise<void>;setThinking():Promise<void>;setTool():Promise<void>;idle():Promise<void>;finish(outcome:string):Promise<void>};
 type Run={entry:Entry;media?:MediaContext;timer:ReturnType<typeof setTimeout>;ready:boolean;status:Status;
-  films?:Selection;lookup?:AbortController;evidence?:Evidence;failed?:string;photos?:Photo[];photoNote?:string;photoMode?:PhotoRequest;photoAttempted?:boolean;photoOnly?:{subjects?:string[];places?:string[]};
+  films?:Selection;lookup?:AbortController;evidence?:Evidence;failed?:string;photos?:Photo[];photoNote?:string;photoMode?:PhotoRequest;photoAttempted?:boolean;photoOnly?:{subjects?:string[];places?:string[];options?:string[]};
   basket?:Basket;basketQuestion?:string;issueReply?:string;finishing?:boolean;photoQuestionPending?:boolean;timedOut?:boolean;ending?:boolean;tripResult?:string};
 type Agent={run:(params:{sessionKey:string;message:string;idempotencyKey:string;deliver:false;extraSystemPrompt:string})=>
   Promise<{sessionKey?:string;runId:string}>};
@@ -70,6 +70,7 @@ budget.cashback {ref,revision,recipient:ID,expected?,received?,expectedDate?,rec
 search {kind:flights/concert/hotel/series/film/food/travel/general,subjects:ключи каталога[],month?:YYYY-MM}. watch.start {criteria:как search,threshold:число или null,once:boolean,deadline,cadence?}, change {ref,revision,cadence}, stop {ref,revision}.
 По просьбе о фото мест, отелей, пляжей, достопримечательностей или других объектов сразу вызови photo {names:["Copacabana Beach","Sugarloaf Mountain"]} с нужными публичными названиями. Каталог для names не нужен. На «Дай мне фотографии» возьми названия из последнего ответа в этой теме. Передай 1–10 разных названий в исходном порядке, лучше на языке источника, без личных данных, адресов, ссылок, описаний и других полей. По одному снимку на название. Не заменяй фото ссылками на карты или поиск. Если нужны только снимки, при ok или failed заверши NO_REPLY.
 На «дай варианты с фотографиями» или просьбу о рецептах с фото сразу вызови photo {names:["potato wedges","stuffed potatoes","potato pancakes"]}, подставив короткие общеупотребительные названия своих блюд на английском для Wikimedia Commons. Не включай весь рецепт и все ингредиенты в запрос. После вызова обязательно напиши варианты и рецепты в том же порядке даже при failed. Выдели заголовки как **1. Название**. О снимках и статусе отправки не пиши, их добавит приложение.
+На «Попробуй фотографии заново» повтори photo для тех же блюд или мест из этой темы. Если инструмент вернул denied, не приписывай отказ внешнему сервису.
 После списка блюд с ключами на «Дай фотографии» возьми предыдущий список блюд из переписки в этой теме. Вызови photo {subjects:[ключи]} один раз, без search, ссылок, count и generate. Передай 1–6 разных ключей в исходном порядке. Для 1–3 будет по одному фото, для 4–6 инструмент сам задаст вопрос из data.question (clarify), заверши NO_REPLY. На ответ «2 и 5» или названия возьми именно выбранные блюда из этого вопроса в истории текущей темы, вызови photo с их ключами в порядке выбора. Для блюд без ключа используй names. Если блюд с ключами больше шести, перечисли варианты из переписки и спроси, какие 1–3 показать по названию или номеру. Не подменяй блюда похожими.
 photo {subject:ключ каталога,count?:1–3,generate?:true} — приложить к ответу фото из интернета, в том числе по своей инициативе, если полезно. Для «Скинь фотографию ужина» выбери предложенное в этой теме блюдо, например fried_rice. Это пример, а не снимок вашего ужина. Если неясно, уточни. generate:true — только по прямой просьбе нарисовать, один рисунок. Подпись и источник добавятся автоматически. Если нужен только снимок, заверши NO_REPLY. Не заявляй о доставке.
 При отказе от фото или обсуждении хранения и обработки снимков не вызывай photo. Фото прикладывай только через photo. Не пиши MEDIA: и прямые ссылки на картинки в тексте ответа. Если фото приложить не удалось, скажи об этом коротко.
@@ -144,6 +145,7 @@ function withoutMediaLinks(text:string){
 // Keep ordinary research intact. A bare photo follow-up must never become
 // a search response, even if the model skips photo or supplies invalid keys.
 function asksForPhotos(text:string){
+  if(photoRetry(text))return true;
   const request=text.trim().replace(/\s+/gu,' ').replace(/, (?:я |мы |мне |нам |а то |потому что |чтобы ).+$/iu,'');
   return /^(?:а )?(?:пожалуйста[, ]+)?(?:(?:дай|покажи|пришли|скинь|отправь|можно)[, ]+)?(?:мне |нам )?(?:пожалуйста[, ]+)?(?:фото|фотографии|фотографию|фотки|фотку|снимки|снимок)(?: (?:ужина|этих блюд|блюд|этих мест|мест|этих пляжей|этих отелей))?(?:[, ]+пожалуйста)?[.!?…]*$/iu.test(request);
 }
@@ -289,6 +291,26 @@ function photoIntent(terms:Record<string,string>){
     }
     return [...selected];
   };
+}
+
+// A retry can follow a previous failed retry. Stop at the first other
+// participant request. Do not copy tool arguments or a different topic.
+function retryOptions(history:Message[],participants?:string[]){
+  let reply:string|undefined;
+  for(let i=history.length-1;i>=0;i--){
+    const item=history[i];
+    if(item.role==='assistant')reply??=historyText(item.content);
+    if(item.role!=='user')continue;
+    const request=historyResult(historyText(item.content))?.text;
+    if(typeof request!=='string')return;
+    if(!photoRetry(request)){
+      if(!reply||photoRequest(request)!=='combined')return;
+      const names=optionNames(reply);
+      if(names&&namedPhotos({names},participants))return names;
+      return;
+    }
+    reply=undefined;
+  }
 }
 
 function photoFollowup(msg:Message,history:Message[],terms:Record<string,string>,
@@ -565,7 +587,10 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
       run.photoOnly=run.photoMode==='blocked'?undefined:photoOnly;
       bridge.resolvePhotoChoice(turn,!!pending&&!!run.photoOnly?.subjects);
       run.photoQuestionPending=!!pending;
-      if(run.photoOnly&&!run.photoOnly.subjects&&!/ужина|блюд/iu.test(entry.msg.text??'')){
+      if(run.photoOnly&&!run.photoOnly.subjects&&photoRetry(bridge.participantText(turn))){
+        run.photoOnly.options=retryOptions(history,settings.participantNames);
+      }
+      if(run.photoOnly&&!run.photoOnly.subjects&&!run.photoOnly.options&&!/ужина|блюд/iu.test(entry.msg.text??'')){
         const previous=history.at(-1);
         if(previous?.role==='assistant')run.photoOnly.places=previousPlaces(historyText(previous.content),settings.participantNames);
       }
@@ -750,9 +775,10 @@ export async function start(agent:Agent,provider:Providers,provided?:Bridge,conf
         const names=optionNames(answer(event.messages));
         if(names)await act(ctx,run,{op:'photo',args:{names}});
       }
-      const {subjects,places}=run.photoOnly??{};
-      if(!run.photos&&(subjects||places)&&!aborted&&!event.pantheonInterrupted){
-        const result=await act(ctx,run,{op:'photo',args:subjects?{subjects}:{names:places}});
+      const {subjects,places,options}=run.photoOnly??{};
+      const recovered=places??(run.photoAttempted?undefined:options);
+      if(!run.photos&&(subjects||recovered)&&!aborted&&!event.pantheonInterrupted){
+        const result=await act(ctx,run,{op:'photo',args:subjects?{subjects}:{names:recovered}});
         if(result.status==='denied')return;
       }
       const reply=aborted||event.pantheonInterrupted?undefined:bridge.flight(turn,true);

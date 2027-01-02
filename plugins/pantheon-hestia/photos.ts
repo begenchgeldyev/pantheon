@@ -34,7 +34,17 @@ const direct=/(?:^| )(?:покажи|пришли|дай|скинь|отправ
 const existingPhotos=/(?:^| )(?:хран\p{L}*|сохран\p{L}*|архив\p{L}*|загруз\p{L}*|обработ\p{L}*|удал\p{L}*|сортир\p{L}*|делать|поступать|управля\p{L}*|работать|помощь|проблем\p{L}*|семейн\p{L}*|личн\p{L}*|мои|наши|моих|наших|моими|нашими)(?: \p{L}+){0,3}$/u;
 const additional=/(?:^| )(?:вариант\p{L}*|рецепт\p{L}*|совет\p{L}*|описани\p{L}*|инструкци\p{L}*|маршрут\p{L}*|меню|расскажи|напиши|опиши|объясни|посоветуй|предложи)(?: |$)/u;
 
+// Normalize the order of «заново», «ещё раз» and the action, but match
+// the whole request. Editing, storing or declining photos is not a retry.
+export function photoRetry(text:string){
+  const words=text.toLowerCase().replace(photoWord,'фото').replace(/[,!?.…\s]+/gu,' ').trim();
+  if(!/(?:^| )(?:попробуй|попробовать|повтори|повторить|заново|снова|повторно|ещ[её] раз)(?: |$)/u.test(words))return false;
+  const request=words.replace(/(?:^| )(?:пожалуйста|заново|снова|повторно|ещ[её] раз)(?= |$)/gu,'').trim();
+  return /^(?:а )?(?:(?:можешь|можно) )?(?:(?:попробуй|попробовать|повтори|повторить|давай) )?(?:(?:отправку|поиск|прикрепи|прикрепить|приложи|приложить|отправь|отправить|пришли|прислать|скинь|скинуть|покажи|показать|найди|найти|дай|дать) )?(?:(?:нам|мне) )?(?:с )?фото(?: (?:этих )?(?:блюд|мест|пляжей|отелей|ужина))?$/u.test(request);
+}
+
 export function photoRequest(text:string):PhotoRequest{
+  if(photoRetry(text))return 'only';
   const value=text.toLowerCase().replace(/\s+/gu,' ').trim();
   const plain=(s:string)=>s.replace(/[^\p{L}\d']+/gu,' ').trim();
   if(/(?:^|[ ,])(?:только текст(?:ом)?|текстом без иллюстраций|text only)(?:$|[ ,.!?])/u.test(value))return 'blocked';
